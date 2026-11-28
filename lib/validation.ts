@@ -83,8 +83,15 @@ export const CreateTransactionSchema = z.object({
 });
 
 export const UpdateTransactionSchema = z.object({
+  customerName: z.string().trim().min(1, 'Nama pelanggan wajib diisi').max(150).optional(),
+  customerPhone: z.string().trim().max(20).optional().nullable(),
+  type: z.enum(['KILOAN', 'SATUAN', 'KILOAN_SATUAN']).optional(),
+  kiloDetail: KiloDetailSchema.optional().nullable(),
+  unitDetail: UnitDetailSchema.optional().nullable(),
   paymentStatus: z.enum(['BELUM_BAYAR', 'LUNAS']).optional(),
   laundryStatus: z.enum(['DITERIMA', 'DIPROSES', 'SELESAI', 'DIAMBIL']).optional(),
+  isFlagged: z.boolean().optional(),
+  flagNote: z.string().trim().max(300, 'Catatan maksimal 300 karakter').optional().nullable(),
 });
 
 // User Schemas
@@ -96,6 +103,13 @@ export const CreateUserSchema = z.object({
 export const UpdateUserSchema = z.object({
   name: z.string().trim().min(2, 'Nama minimal 2 karakter').max(100, 'Nama maksimal 100 karakter').optional(),
   pin: z.string().trim().regex(/^\d{4}$/, 'PIN harus berupa 4 digit angka').optional(),
+});
+
+// Expense Schema
+export const CreateExpenseSchema = z.object({
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Format tanggal tidak valid').optional(),
+  title: z.string().trim().min(1, 'Keterangan pengeluaran wajib diisi').max(200),
+  amount: z.number().int().min(1, 'Nominal pengeluaran harus lebih dari 0'),
 });
 
 // Types

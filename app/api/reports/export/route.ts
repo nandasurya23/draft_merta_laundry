@@ -1,47 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { query } from '@/lib/db';
 import { getCurrentSession } from '@/lib/auth';
-
-function getPeriodDateRange(period: string): { startDate: Date; endDate: Date } {
-  const now = new Date();
-  const endOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
-
-  let startDate: Date;
-
-  switch (period) {
-    case 'today':
-      startDate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-      break;
-    case 'week': {
-      const day = now.getDay();
-      startDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - day, 0, 0, 0, 0);
-      break;
-    }
-    case 'month':
-      startDate = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
-      break;
-    case 'all':
-    default:
-      startDate = new Date(0);
-  }
-
-  return { startDate, endDate: endOfDay };
-}
-
-function escapeCSV(value: string | number | null): string {
-  if (value === null || value === undefined) return '';
-  let str = String(value);
-
-  // Neutralize CSV Formula Injection (CWE-1236)
-  if (/^[=+\-@\t\r]/.test(str)) {
-    str = `'${str}`;
-  }
-
-  if (str.includes(',') || str.includes('"') || str.includes('\n') || str.includes('\r')) {
-    return `"${str.replace(/"/g, '""')}"`;
-  }
-  return str;
-}
+import { getPeriodDateRange, escapeCSV } from '@/lib/report-utils';
 
 interface ExportTransactionRow {
   invoice_number: string;
@@ -52,6 +12,10 @@ interface ExportTransactionRow {
   grand_total: number;
   payment_status: string;
   laundry_status: string;
+  created_by_name: string | null;
+  paid_by_name: string | null;
+  is_flagged: boolean;
+  flag_note: string | null;
 }
 
 export async function GET(req: NextRequest) {
@@ -72,18 +36,35 @@ export async function GET(req: NextRequest) {
       | 'today'
       | 'week'
       | 'month'
+      | 'year'
       | 'all';
 
-    const { startDate, endDate } = getPeriodDateRange(period);
+    const rawStartDate = req.nextUrl.searchParams.get('startDate');
+    const rawEndDate = req.nextUrl.searchParams.get('endDate');
+    const rawUserId = req.nextUrl.searchParams.get('userId');
+
+    const customStart = rawStartDate && /^\d{4}-\d{2}-\d{2}$/.test(rawStartDate) ? rawStartDate : null;
+    const customEnd = rawEndDate && /^\d{4}-\d{2}-\d{2}$/.test(rawEndDate) ? rawEndDate : null;
+    const userIdFilter = rawUserId && rawUserId.trim() ? rawUserId.trim() : null;
+
+    const { startDate, endDate } = getPeriodDateRange(period, customStart, customEnd);
+
+    const params: unknown[] = [startDate, endDate];
+    let userWhereSql = '';
+    if (userIdFilter) {
+      params.push(userIdFilter);
+      userWhereSql = ` AND (created_by_user_id = $3 OR paid_by_user_id = $3)`;
+    }
 
     const result = await query<ExportTransactionRow>(
       `SELECT 
         invoice_number, date, customer_name, type, total_item,
-        grand_total, payment_status, laundry_status
+        grand_total, payment_status, laundry_status,
+        created_by_name, paid_by_name, is_flagged, flag_note
        FROM transactions
-       WHERE date >= $1 AND date <= $2
+       WHERE date >= $1 AND date <= $2${userWhereSql}
        ORDER BY date DESC`,
-      [startDate, endDate]
+      params
     );
 
     const transactions = result.rows;
@@ -97,6 +78,10 @@ export async function GET(req: NextRequest) {
       'Total (Rp)',
       'Pembayaran',
       'Status Laundry',
+      'Kasir Input',
+      'Kasir Pelunas',
+      'Status Masalah',
+      'Catatan Masalah',
     ];
 
     const rows = transactions.map((t: ExportTransactionRow) => [
@@ -108,6 +93,10 @@ export async function GET(req: NextRequest) {
       escapeCSV(t.grand_total),
       escapeCSV(t.payment_status === 'LUNAS' ? 'Lunas' : 'Belum Bayar'),
       escapeCSV(t.laundry_status),
+      escapeCSV(t.created_by_name || 'Kasir'),
+      escapeCSV(t.paid_by_name || '-'),
+      escapeCSV(t.is_flagged ? 'Bermasalah' : 'Normal'),
+      escapeCSV(t.flag_note || ''),
     ]);
 
     const csv = [

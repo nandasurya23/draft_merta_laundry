@@ -2,16 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { query, getClient } from '@/lib/db';
 import { CreateTransactionSchema } from '@/lib/validation';
 import { getCurrentSession } from '@/lib/auth';
-import crypto from 'crypto';
-
-function generateInvoiceNumber(): string {
-  const now = new Date();
-  const yy = String(now.getFullYear()).slice(-2);
-  const mm = String(now.getMonth() + 1).padStart(2, '0');
-  const dd = String(now.getDate()).padStart(2, '0');
-  const randomHex = crypto.randomBytes(3).toString('hex').toUpperCase(); // 6 chars
-  return `TRX-${yy}${mm}${dd}-${randomHex}`; // Length: 17 chars (fits in VARCHAR(20))
-}
+import { generateInvoiceNumber } from '@/lib/report-utils';
 
 export async function GET(req: NextRequest) {
   try {
@@ -100,7 +91,6 @@ export async function POST(req: NextRequest) {
       paymentStatus,
     } = validation.data;
 
-    const invoiceNumber = generateInvoiceNumber();
     const transactionDate = date ? new Date(date) : new Date();
 
     let grandTotal = 0;
@@ -125,12 +115,20 @@ export async function POST(req: NextRequest) {
     try {
       await client.query('BEGIN');
 
+      const settingsResult = await client.query(
+        'SELECT laundry_name FROM settings WHERE id = 1'
+      );
+      const laundryName = settingsResult.rows[0]?.laundry_name || 'Merta Laundry';
+      const invoiceNumber = generateInvoiceNumber(laundryName, transactionDate);
+
+      const isPaidImmediately = paymentStatus === 'LUNAS';
       const result = await client.query(
         `INSERT INTO transactions (
           invoice_number, date, customer_id, customer_name, customer_phone,
           type, kilo_detail, unit_detail, grand_total, total_item,
-          payment_status, laundry_status, created_by_user_id, created_by_name
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+          payment_status, laundry_status, created_by_user_id, created_by_name,
+          paid_by_user_id, paid_by_name, paid_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
         RETURNING *`,
         [
           invoiceNumber,
@@ -147,6 +145,9 @@ export async function POST(req: NextRequest) {
           'DITERIMA',
           session.userId,
           session.userName,
+          isPaidImmediately ? session.userId : null,
+          isPaidImmediately ? session.userName : null,
+          isPaidImmediately ? new Date() : null,
         ]
       );
 

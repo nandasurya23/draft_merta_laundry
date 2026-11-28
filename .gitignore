@@ -13,6 +13,7 @@
 # Testing & Coverage
 /coverage
 /.nyc_output
+/.test-dist/
 
 # Next.js Build & Cache
 /.next/
