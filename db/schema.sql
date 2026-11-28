@@ -2,6 +2,7 @@
 -- PostgreSQL
 
 -- Drop existing tables if they exist (for fresh start)
+DROP TABLE IF EXISTS expenses CASCADE;
 DROP TABLE IF EXISTS transactions CASCADE;
 DROP TABLE IF EXISTS customers CASCADE;
 DROP TABLE IF EXISTS settings CASCADE;
@@ -75,6 +76,16 @@ CREATE TABLE transactions (
   created_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
   created_by_name VARCHAR(100),
 
+  paid_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+  paid_by_name VARCHAR(100),
+  paid_at TIMESTAMP,
+
+  last_edited_by_name VARCHAR(100),
+  last_edit_note TEXT,
+
+  is_flagged BOOLEAN NOT NULL DEFAULT FALSE,
+  flag_note TEXT,
+
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
@@ -87,7 +98,23 @@ CREATE INDEX idx_transactions_date ON transactions(date);
 CREATE INDEX idx_transactions_payment_status ON transactions(payment_status);
 CREATE INDEX idx_transactions_laundry_status ON transactions(laundry_status);
 CREATE INDEX idx_transactions_created_by ON transactions(created_by_user_id);
+CREATE INDEX idx_transactions_paid_by ON transactions(paid_by_user_id);
+CREATE INDEX idx_transactions_paid_at ON transactions(paid_at);
+CREATE INDEX idx_transactions_is_flagged ON transactions(is_flagged);
 CREATE INDEX idx_customers_created_at ON customers(created_at DESC);
+
+-- Expenses table (operational expenses recorded by Owner)
+CREATE TABLE expenses (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  date TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  title VARCHAR(200) NOT NULL,
+  amount INTEGER NOT NULL CHECK(amount > 0),
+  created_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+  created_by_name VARCHAR(100),
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX idx_expenses_date ON expenses(date);
 
 -- Grant permissions (if needed for production)
 -- GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO merta_app;

@@ -64,9 +64,28 @@ CREATE TABLE IF NOT EXISTS transactions (
   created_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
   created_by_name VARCHAR(100),
 
+  paid_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+  paid_by_name VARCHAR(100),
+  paid_at TIMESTAMP,
+
+  last_edited_by_name VARCHAR(100),
+  last_edit_note TEXT,
+
+  is_flagged BOOLEAN NOT NULL DEFAULT FALSE,
+  flag_note TEXT,
+
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+
+-- Safe idempotent column additions for existing databases
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS paid_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS paid_by_name VARCHAR(100);
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS paid_at TIMESTAMP;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS last_edited_by_name VARCHAR(100);
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS last_edit_note TEXT;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS is_flagged BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS flag_note TEXT;
 
 CREATE INDEX IF NOT EXISTS idx_transactions_invoice ON transactions(invoice_number);
 CREATE INDEX IF NOT EXISTS idx_transactions_customer_id ON transactions(customer_id);
@@ -75,4 +94,20 @@ CREATE INDEX IF NOT EXISTS idx_transactions_date ON transactions(date);
 CREATE INDEX IF NOT EXISTS idx_transactions_payment_status ON transactions(payment_status);
 CREATE INDEX IF NOT EXISTS idx_transactions_laundry_status ON transactions(laundry_status);
 CREATE INDEX IF NOT EXISTS idx_transactions_created_by ON transactions(created_by_user_id);
+CREATE INDEX IF NOT EXISTS idx_transactions_paid_by ON transactions(paid_by_user_id);
+CREATE INDEX IF NOT EXISTS idx_transactions_paid_at ON transactions(paid_at);
+CREATE INDEX IF NOT EXISTS idx_transactions_is_flagged ON transactions(is_flagged);
 CREATE INDEX IF NOT EXISTS idx_customers_created_at ON customers(created_at DESC);
+
+-- 5. Expenses table
+CREATE TABLE IF NOT EXISTS expenses (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  date TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  title VARCHAR(200) NOT NULL,
+  amount INTEGER NOT NULL CHECK(amount > 0),
+  created_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+  created_by_name VARCHAR(100),
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses(date);
