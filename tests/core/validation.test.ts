@@ -10,6 +10,8 @@ import {
   CreateUserSchema,
   UpdateUserSchema,
   CreateExpenseSchema,
+  isValidUuid,
+  parsePaginationParams,
 } from '../../lib/validation';
 
 describe('Core: Zod Validation Schemas', () => {
@@ -39,8 +41,10 @@ describe('Core: Zod Validation Schemas', () => {
       );
     });
 
-    it('UpdateCustomerSchema allows partial updates', () => {
+    it('UpdateCustomerSchema allows partial updates and null phone', () => {
       assert.equal(UpdateCustomerSchema.safeParse({ phone: '08999' }).success, true);
+      assert.equal(CreateCustomerSchema.safeParse({ name: 'Tanpa HP', phone: null }).success, true);
+      assert.equal(UpdateCustomerSchema.safeParse({ phone: null }).success, true);
     });
   });
 
@@ -96,6 +100,35 @@ describe('Core: Zod Validation Schemas', () => {
         CreateTransactionSchema.safeParse({
           customerName: 'Dewi',
           type: 'EXPRESS',
+        }).success,
+        false
+      );
+    });
+
+    it('accepts null customerPhone and rejects missing required details per type', () => {
+      assert.equal(
+        CreateTransactionSchema.safeParse({
+          customerName: 'Dewi',
+          customerPhone: null,
+          type: 'KILOAN',
+          kiloDetail: { weight: 1.1, pricePerKg: 7000, totalItemCount: 3 },
+        }).success,
+        true
+      );
+
+      assert.equal(
+        CreateTransactionSchema.safeParse({
+          customerName: 'Dewi',
+          type: 'KILOAN',
+        }).success,
+        false
+      );
+
+      assert.equal(
+        CreateTransactionSchema.safeParse({
+          customerName: 'Eko',
+          type: 'SATUAN',
+          unitDetail: { items: [] },
         }).success,
         false
       );
@@ -164,6 +197,36 @@ describe('Core: Zod Validation Schemas', () => {
       assert.equal(
         CreateExpenseSchema.safeParse({ title: 'Plastik', amount: 0 }).success,
         false
+      );
+    });
+  });
+
+  describe('UUID & Pagination Helpers', () => {
+    it('validates UUID v4 strings and rejects malformed IDs', () => {
+      assert.equal(isValidUuid('550e8400-e29b-41d4-a716-446655440000'), true);
+      assert.equal(isValidUuid('not-a-uuid'), false);
+      assert.equal(isValidUuid(''), false);
+      assert.equal(isValidUuid(null), false);
+    });
+
+    it('clamps pagination limit and offset safely', () => {
+      assert.deepEqual(
+        parsePaginationParams(new URLSearchParams('limit=9999&offset=-5'), {
+          defaultLimit: 50,
+          maxLimit: 100,
+        }),
+        { limit: 100, offset: 0 }
+      );
+      assert.deepEqual(
+        parsePaginationParams(new URLSearchParams('limit=abc&offset=xyz'), {
+          defaultLimit: 25,
+          maxLimit: 100,
+        }),
+        { limit: 25, offset: 0 }
+      );
+      assert.deepEqual(
+        parsePaginationParams(new URLSearchParams('limit=10&offset=20')),
+        { limit: 10, offset: 20 }
       );
     });
   });

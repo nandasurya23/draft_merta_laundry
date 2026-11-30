@@ -1,18 +1,24 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { query, getClient } from '@/lib/db';
-import { CreateTransactionSchema } from '@/lib/validation';
+import { CreateTransactionSchema, parsePaginationParams } from '@/lib/validation';
 import { getCurrentSession } from '@/lib/auth';
-import { generateInvoiceNumber } from '@/lib/report-utils';
+import { calculateTransactionTotals, generateInvoiceNumber } from '@/lib/report-utils';
 
 export async function GET(req: NextRequest) {
   try {
+    const session = await getCurrentSession();
+    if (!session) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+
     const search = req.nextUrl.searchParams.get('search') || '';
     const paymentStatus = req.nextUrl.searchParams.get('paymentStatus') || '';
-    const laundryStatus = req.nextUrl.searchParams.get('laundryStatus') || '';
     const startDate = req.nextUrl.searchParams.get('startDate') || '';
     const endDate = req.nextUrl.searchParams.get('endDate') || '';
-    const limit = parseInt(req.nextUrl.searchParams.get('limit') || '50');
-    const offset = parseInt(req.nextUrl.searchParams.get('offset') || '0');
+    const { limit, offset } = parsePaginationParams(req.nextUrl.searchParams, {
+      defaultLimit: 50,
+      maxLimit: 100,
+    });
 
     let whereSql = ' WHERE 1=1';
     const params: unknown[] = [];
@@ -26,11 +32,6 @@ export async function GET(req: NextRequest) {
     if (paymentStatus) {
       whereSql += ` AND payment_status = $${paramIndex}`;
       params.push(paymentStatus);
-      paramIndex++;
-    }
-    if (laundryStatus) {
-      whereSql += ` AND laundry_status = $${paramIndex}`;
-      params.push(laundryStatus);
       paramIndex++;
     }
     if (startDate) {
@@ -50,7 +51,13 @@ export async function GET(req: NextRequest) {
     );
 
     const queryParams = [...params, limit, offset];
-    const sql = `SELECT * FROM transactions${whereSql} ORDER BY date DESC LIMIT $${paramIndex} OFFSET $${paramIndex + 1}`;
+    const sql = `SELECT
+      id, invoice_number, date, customer_id, customer_name, customer_phone,
+      type, grand_total, total_item, payment_status,
+      created_by_name, paid_by_name, paid_at, is_flagged, created_at, updated_at
+     FROM transactions${whereSql}
+     ORDER BY date DESC, created_at DESC, id DESC
+     LIMIT $${paramIndex} OFFSET $${paramIndex + 1}`;
     const dataPromise = query(sql, queryParams);
 
     const [countResult, result] = await Promise.all([countPromise, dataPromise]);
@@ -93,22 +100,12 @@ export async function POST(req: NextRequest) {
 
     const transactionDate = date ? new Date(date) : new Date();
 
-    let grandTotal = 0;
-    let totalItem = 0;
-
-    if (kiloDetail) {
-      const subtotal = kiloDetail.weight * kiloDetail.pricePerKg;
-      grandTotal += subtotal;
-      totalItem += kiloDetail.totalItemCount || 0;
-    }
-
-    if (unitDetail) {
-      grandTotal += unitDetail.items.reduce((sum: number, item: { qty: number; unitPrice: number }) => {
-        const itemSubtotal = item.qty * item.unitPrice;
-        return sum + itemSubtotal;
-      }, 0);
-      totalItem += unitDetail.items.reduce((sum: number, item: { qty: number }) => sum + item.qty, 0);
-    }
+    const effectiveKiloDetail = type === 'SATUAN' ? null : (kiloDetail ?? null);
+    const effectiveUnitDetail = type === 'KILOAN' ? null : (unitDetail ?? null);
+    const { grandTotal, totalItem } = calculateTransactionTotals(
+      effectiveKiloDetail,
+      effectiveUnitDetail
+    );
 
     const client = await getClient();
 
@@ -126,9 +123,9 @@ export async function POST(req: NextRequest) {
         `INSERT INTO transactions (
           invoice_number, date, customer_id, customer_name, customer_phone,
           type, kilo_detail, unit_detail, grand_total, total_item,
-          payment_status, laundry_status, created_by_user_id, created_by_name,
+          payment_status, created_by_user_id, created_by_name,
           paid_by_user_id, paid_by_name, paid_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
         RETURNING *`,
         [
           invoiceNumber,
@@ -137,12 +134,11 @@ export async function POST(req: NextRequest) {
           customerName,
           customerPhone || null,
           type,
-          kiloDetail ? JSON.stringify(kiloDetail) : null,
-          unitDetail ? JSON.stringify(unitDetail) : null,
+          effectiveKiloDetail ? JSON.stringify(effectiveKiloDetail) : null,
+          effectiveUnitDetail ? JSON.stringify(effectiveUnitDetail) : null,
           grandTotal,
           totalItem,
           paymentStatus,
-          'DITERIMA',
           session.userId,
           session.userName,
           isPaidImmediately ? session.userId : null,

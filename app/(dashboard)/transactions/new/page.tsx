@@ -18,6 +18,8 @@ import {
   Clock,
   Check,
 } from 'lucide-react';
+import { formatRupiahInput, parseRupiahInput } from '@/lib/format';
+import { getCached, setCached, invalidateCache } from '@/lib/client-cache';
 
 interface Customer {
   id: string;
@@ -41,9 +43,10 @@ export default function NewTransactionPage() {
 
   // Customer
   const [customerId, setCustomerId] = useState<string | null>(null);
+  const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
   const [customerName, setCustomerName] = useState('');
   const [phone, setPhone] = useState('');
-  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [customerSuggestions, setCustomerSuggestions] = useState<Customer[]>([]);
   const [customerSearch, setCustomerSearch] = useState('');
   const [debouncedCustomerSearch, setDebouncedCustomerSearch] = useState('');
   const [showCustomerSuggestions, setShowCustomerSuggestions] = useState(false);
@@ -51,9 +54,34 @@ export default function NewTransactionPage() {
   useEffect(() => {
     const timer = setTimeout(() => {
       setDebouncedCustomerSearch(customerSearch);
-    }, 250);
+    }, 350);
     return () => clearTimeout(timer);
   }, [customerSearch]);
+
+  useEffect(() => {
+    const q = debouncedCustomerSearch.trim();
+    if (!q) return;
+    const controller = new AbortController();
+    async function searchCustomers() {
+      try {
+        const res = await fetch(`/api/customers?search=${encodeURIComponent(q)}&limit=10`, {
+          signal: controller.signal,
+        });
+        if (res.ok && !controller.signal.aborted) {
+          const data = await res.json();
+          setCustomerSuggestions(data.data || []);
+        }
+      } catch (err) {
+        if ((err as { name?: string })?.name !== 'AbortError') {
+          console.error('Failed to search customers:', err);
+        }
+      }
+    }
+    searchCustomers();
+    return () => {
+      controller.abort();
+    };
+  }, [debouncedCustomerSearch]);
 
   // Kiloan
   const [weight, setWeight] = useState(0);
@@ -73,15 +101,33 @@ export default function NewTransactionPage() {
   const [success, setSuccess] = useState(false);
 
   useEffect(() => {
+    let ignore = false;
     async function loadInitialData() {
-      try {
-        const [settingsRes, customersRes] = await Promise.all([
-          fetch('/api/settings'),
-          fetch('/api/customers?limit=100'),
-        ]);
+      const cached = getCached<{ kiloan_prices?: PriceItem[]; satuan_prices?: PriceItem[] }>(
+        '/api/settings'
+      );
+      if (cached) {
+        const kPrices = cached.data.kiloan_prices || [];
+        const sPrices = cached.data.satuan_prices || [];
+        if (kPrices.length > 0) {
+          setKiloanPackages(kPrices);
+          setPricePerKg(kPrices[0].price);
+          setSelectedPackageName(kPrices[0].name);
+        }
+        if (sPrices.length > 0) {
+          setSatuanPresets(sPrices);
+        }
+        if (cached.isFresh) return;
+      }
 
-        if (settingsRes.ok) {
+      try {
+        const settingsRes = await fetch('/api/settings');
+
+        if (settingsRes.ok && !ignore) {
           const settingsData = await settingsRes.json();
+          if (settingsData.data) {
+            setCached('/api/settings', settingsData.data, 300_000);
+          }
           const kPrices: PriceItem[] = settingsData.data?.kiloan_prices || [];
           const sPrices: PriceItem[] = settingsData.data?.satuan_prices || [];
 
@@ -94,21 +140,20 @@ export default function NewTransactionPage() {
             setSatuanPresets(sPrices);
           }
         }
-
-        if (customersRes.ok) {
-          const customersData = await customersRes.json();
-          setCustomers(customersData.data || []);
-        }
       } catch (err) {
         console.error('Failed to load initial data:', err);
       }
     }
 
     loadInitialData();
+    return () => {
+      ignore = true;
+    };
   }, []);
 
   function selectCustomer(customer: Customer) {
     setCustomerId(customer.id);
+    setSelectedCustomer(customer);
     setCustomerName(customer.name);
     setPhone(customer.phone || '');
     if (customer.custom_kiloan_price && customer.custom_kiloan_price > 0) {
@@ -132,7 +177,7 @@ export default function NewTransactionPage() {
 
   function addManualCustomItem() {
     if (!customItemName.trim()) return;
-    const price = Math.max(0, parseInt(customItemPrice) || 0);
+    const price = parseRupiahInput(customItemPrice);
     addPresetSatuan(customItemName.trim(), price);
     setCustomItemName('');
     setCustomItemPrice('');
@@ -154,14 +199,10 @@ export default function NewTransactionPage() {
     setWeight(Math.max(0, Number((current + extraKg).toFixed(2))));
   }
 
-  const filteredCustomers = debouncedCustomerSearch.trim()
-    ? customers.filter((c) => c.name.toLowerCase().includes(debouncedCustomerSearch.toLowerCase()))
-    : [];
+  const filteredCustomers = debouncedCustomerSearch.trim() ? customerSuggestions : [];
 
-  const selectedCustomer = customerName ? customers.find((c) => c.name.toLowerCase() === customerName.toLowerCase()) : null;
-
-  const kiloSubtotal = (type === 'KILOAN' || type === 'KILOAN_SATUAN') ? (weight * pricePerKg) : 0;
-  const satuanSubtotal = (type === 'SATUAN' || type === 'KILOAN_SATUAN') ? satuanItems.reduce((sum, item) => sum + item.qty * item.unitPrice, 0) : 0;
+  const kiloSubtotal = (type === 'KILOAN' || type === 'KILOAN_SATUAN') ? Math.round(weight * pricePerKg) : 0;
+  const satuanSubtotal = (type === 'SATUAN' || type === 'KILOAN_SATUAN') ? satuanItems.reduce((sum, item) => sum + Math.round(item.qty * item.unitPrice), 0) : 0;
   const grandTotal = kiloSubtotal + satuanSubtotal;
 
   async function handleSubmit(e: React.FormEvent) {
@@ -240,7 +281,13 @@ export default function NewTransactionPage() {
 
       const data = await res.json();
       setSuccess(true);
-      setTimeout(() => router.push(`/transactions/${data.data.id}`), 1000);
+      if (data.data?.id) {
+        setCached(`/api/transactions/${data.data.id}`, data.data, 30_000);
+      }
+      invalidateCache('/api/transactions?');
+      invalidateCache('/api/reports');
+      invalidateCache('/api/customers');
+      router.push(`/transactions/${data.data.id}`);
     } catch {
       setError('Gagal terhubung ke server. Periksa koneksi dan coba lagi.');
       setLoading(false);
@@ -372,6 +419,8 @@ export default function NewTransactionPage() {
                 value={customerName}
                 onChange={(e) => {
                   setCustomerName(e.target.value);
+                  setCustomerId(null);
+                  setSelectedCustomer(null);
                   setCustomerSearch(e.target.value);
                   setShowCustomerSuggestions(true);
                 }}
@@ -616,17 +665,12 @@ export default function NewTransactionPage() {
               />
               <div className="flex gap-2">
                 <input
-                  type="number"
-                  min="0"
-                  placeholder="Harga (Rp)"
+                  type="text"
+                  inputMode="numeric"
+                  placeholder="Harga (mis. 15.000)"
                   value={customItemPrice}
-                  onKeyDown={(e) => {
-                    if (['-', '+', 'e', 'E', '.'].includes(e.key)) {
-                      e.preventDefault();
-                    }
-                  }}
-                  onChange={(e) => setCustomItemPrice(e.target.value.replace(/\D/g, ''))}
-                  className="flex-1 sm:w-28 sm:flex-initial px-3.5 py-2.5 border border-slate-200 rounded-xl text-xs font-medium outline-none focus:border-indigo-600 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                  onChange={(e) => setCustomItemPrice(formatRupiahInput(e.target.value))}
+                  className="flex-1 sm:w-36 sm:flex-initial px-3.5 py-2.5 border border-slate-200 rounded-xl text-xs font-medium outline-none focus:border-indigo-600"
                 />
                 <button
                   type="button"

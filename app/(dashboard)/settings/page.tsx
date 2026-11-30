@@ -23,6 +23,8 @@ import { useRouter } from 'next/navigation';
 import { useUser } from '../UserContext';
 import { SkeletonSettingsPage } from '@/components/ui/Skeleton';
 import { ButtonSpinner } from '@/components/ui/Spinner';
+import { formatRupiahInput, parseRupiahInput } from '@/lib/format';
+import { getCached, setCached, invalidateCache } from '@/lib/client-cache';
 
 interface PriceItem {
   id?: string;
@@ -41,30 +43,44 @@ export default function SettingsPage() {
   const { user: currentUser, refreshUser } = useUser();
   const currentUserId = currentUser?.id || null;
   const currentUserRole = currentUser?.role || null;
+  const isOwner = currentUserRole === 'OWNER';
 
-  const [loading, setLoading] = useState(true);
+  const cachedSettings = getCached<{
+    laundry_name?: string;
+    address?: string;
+    phone?: string;
+    kiloan_prices?: PriceItem[];
+    satuan_prices?: PriceItem[];
+  }>('/api/settings');
+  const cachedUsers = getCached<EmployeeUser[]>('/api/users');
+
+  const [loading, setLoading] = useState(() => !cachedSettings);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
-  const [formData, setFormData] = useState({
-    laundryName: '',
-    address: '',
-    phone: '',
-  });
+  const [formData, setFormData] = useState(() => ({
+    laundryName: cachedSettings?.data?.laundry_name || '',
+    address: cachedSettings?.data?.address || '',
+    phone: cachedSettings?.data?.phone || '',
+  }));
 
   // Layanan Kiloan
-  const [kiloanServices, setKiloanServices] = useState<PriceItem[]>([]);
+  const [kiloanServices, setKiloanServices] = useState<PriceItem[]>(
+    () => cachedSettings?.data?.kiloan_prices || []
+  );
   const [kiloanName, setKiloanName] = useState('');
   const [kiloanPrice, setKiloanPrice] = useState('');
 
   // Layanan Satuan
-  const [satuanServices, setSatuanServices] = useState<PriceItem[]>([]);
+  const [satuanServices, setSatuanServices] = useState<PriceItem[]>(
+    () => cachedSettings?.data?.satuan_prices || []
+  );
   const [satuanName, setSatuanName] = useState('');
   const [satuanPrice, setSatuanPrice] = useState('');
 
   // Karyawan & Kasir State
-  const [users, setUsers] = useState<EmployeeUser[]>([]);
-  const [loadingUsers, setLoadingUsers] = useState(true);
+  const [users, setUsers] = useState<EmployeeUser[]>(() => cachedUsers?.data ?? []);
+  const [loadingUsers, setLoadingUsers] = useState(() => !cachedUsers);
 
   // Add User State
   const [showAddUserModal, setShowAddUserModal] = useState(false);
@@ -93,7 +109,9 @@ export default function SettingsPage() {
       const usersRes = await fetch('/api/users');
       if (usersRes.ok) {
         const data = await usersRes.json();
-        setUsers(data.data || []);
+        const rows = data.data || [];
+        setUsers(rows);
+        setCached('/api/users', rows, 120_000);
       }
     } catch (err) {
       console.error('Failed to fetch users:', err);
@@ -114,6 +132,9 @@ export default function SettingsPage() {
 
         if (settingsRes.ok && !ignore) {
           const data = await settingsRes.json();
+          if (data.data) {
+            setCached('/api/settings', data.data, 300_000);
+          }
           setFormData({
             laundryName: data.data?.laundry_name || '',
             address: data.data?.address || '',
@@ -125,7 +146,9 @@ export default function SettingsPage() {
 
         if (usersRes && usersRes.ok && !ignore) {
           const uData = await usersRes.json();
-          setUsers(uData.data || []);
+          const rows = uData.data || [];
+          setUsers(rows);
+          setCached('/api/users', rows, 120_000);
         }
       } catch (err) {
         console.error('Failed to fetch settings initial data:', err);
@@ -172,6 +195,12 @@ export default function SettingsPage() {
         return;
       }
 
+      const saved = await res.json();
+      if (saved.data) {
+        setCached('/api/settings', saved.data, 300_000);
+      } else {
+        invalidateCache('/api/settings');
+      }
       setSuccess('Pengaturan berhasil disimpan');
       setSaving(false);
       setTimeout(() => setSuccess(''), 3000);
@@ -183,8 +212,8 @@ export default function SettingsPage() {
 
   function addKiloanService() {
     if (!kiloanName.trim() || !kiloanPrice.trim()) return;
-    const price = parseInt(kiloanPrice);
-    if (isNaN(price) || price <= 0) return;
+    const price = parseRupiahInput(kiloanPrice);
+    if (price <= 0) return;
 
     setKiloanServices([...kiloanServices, { name: kiloanName.trim(), price }]);
     setKiloanName('');
@@ -197,8 +226,8 @@ export default function SettingsPage() {
 
   function addSatuanService() {
     if (!satuanName.trim() || !satuanPrice.trim()) return;
-    const price = parseInt(satuanPrice);
-    if (isNaN(price) || price <= 0) return;
+    const price = parseRupiahInput(satuanPrice);
+    if (price <= 0) return;
 
     setSatuanServices([...satuanServices, { name: satuanName.trim(), price }]);
     setSatuanName('');
@@ -448,6 +477,13 @@ export default function SettingsPage() {
       )}
 
       {/* FORM: PROFIL & TARIF */}
+      {!isOwner && (
+        <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-center gap-3 text-amber-900 text-xs font-semibold">
+          <AlertCircle className="text-amber-600 shrink-0" size={18} />
+          <span>Mode Hanya Lihat: Hanya Owner yang dapat mengubah profil usaha, daftar tarif, dan akun pegawai.</span>
+        </div>
+      )}
+
       <form onSubmit={handleSave} className="space-y-6">
         {/* Section 1: Profil Usaha */}
         <div className="bg-white rounded-3xl p-6 shadow-sm border border-slate-200/80 space-y-4">
@@ -463,10 +499,11 @@ export default function SettingsPage() {
               </label>
               <input
                 type="text"
+                disabled={!isOwner}
                 value={formData.laundryName}
                 onChange={(e) => setFormData({ ...formData, laundryName: e.target.value })}
                 placeholder="Merta Laundry"
-                className="w-full px-4 py-3 rounded-2xl border border-slate-200 text-sm font-medium outline-none focus:border-indigo-600 bg-white"
+                className="w-full px-4 py-3 rounded-2xl border border-slate-200 text-sm font-medium outline-none focus:border-indigo-600 bg-white disabled:bg-slate-50 disabled:text-slate-600"
                 required
               />
             </div>
@@ -477,11 +514,12 @@ export default function SettingsPage() {
                 <span>Alamat Lengkap</span>
               </label>
               <textarea
+                disabled={!isOwner}
                 value={formData.address}
                 onChange={(e) => setFormData({ ...formData, address: e.target.value })}
                 placeholder="Jl. Raya No. 123, Denpasar"
                 rows={2}
-                className="w-full px-4 py-3 rounded-2xl border border-slate-200 text-sm font-medium outline-none focus:border-indigo-600 bg-white resize-none"
+                className="w-full px-4 py-3 rounded-2xl border border-slate-200 text-sm font-medium outline-none focus:border-indigo-600 bg-white resize-none disabled:bg-slate-50 disabled:text-slate-600"
               />
             </div>
 
@@ -492,10 +530,11 @@ export default function SettingsPage() {
               </label>
               <input
                 type="tel"
+                disabled={!isOwner}
                 value={formData.phone}
                 onChange={(e) => setFormData({ ...formData, phone: e.target.value.replace(/\D/g, '') })}
                 placeholder="08123456789"
-                className="w-full px-4 py-3 rounded-2xl border border-slate-200 text-sm font-medium outline-none focus:border-indigo-600 bg-white"
+                className="w-full px-4 py-3 rounded-2xl border border-slate-200 text-sm font-medium outline-none focus:border-indigo-600 bg-white disabled:bg-slate-50 disabled:text-slate-600"
               />
             </div>
           </div>
@@ -524,14 +563,16 @@ export default function SettingsPage() {
                     <span className="font-extrabold text-indigo-700">
                       Rp {service.price.toLocaleString('id-ID')} / kg
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => removeKiloanService(idx)}
-                      className="p-1 text-slate-400 hover:text-rose-600 rounded-lg transition-colors"
-                      aria-label="Hapus paket kiloan"
-                    >
-                      <Trash2 size={16} />
-                    </button>
+                    {isOwner && (
+                      <button
+                        type="button"
+                        onClick={() => removeKiloanService(idx)}
+                        className="p-1 text-slate-400 hover:text-rose-600 rounded-lg transition-colors"
+                        aria-label="Hapus paket kiloan"
+                      >
+                        <Trash2 size={16} />
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}
@@ -539,38 +580,34 @@ export default function SettingsPage() {
           )}
 
           {/* Add Kiloan Row */}
-          <div className="p-4 rounded-2xl bg-indigo-50/50 border border-indigo-100 flex flex-col sm:flex-row gap-2.5">
-            <input
-              type="text"
-              value={kiloanName}
-              onChange={(e) => setKiloanName(e.target.value)}
-              placeholder="Nama paket (misal: Cuci Kering)"
-              className="flex-1 px-4 py-2.5 rounded-xl border border-slate-200 text-xs sm:text-sm font-medium outline-none focus:border-indigo-600 bg-white"
-            />
-            <input
-              type="number"
-              min="0"
-              inputMode="numeric"
-              value={kiloanPrice}
-              onKeyDown={(e) => {
-                if (['-', '+', 'e', 'E', '.'].includes(e.key)) {
-                  e.preventDefault();
-                }
-              }}
-              onChange={(e) => setKiloanPrice(e.target.value.replace(/\D/g, ''))}
-              placeholder="Tarif per kg (Rp)"
-              className="w-full sm:w-36 px-4 py-2.5 rounded-xl border border-slate-200 text-xs sm:text-sm font-medium outline-none focus:border-indigo-600 bg-white [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-            />
-            <button
-              type="button"
-              onClick={addKiloanService}
-              disabled={!kiloanName.trim() || !kiloanPrice.trim()}
-              className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white text-xs font-bold transition-all shrink-0 flex items-center justify-center gap-1.5"
-            >
-              <Plus size={16} />
-              <span>Tambah Paket</span>
-            </button>
-          </div>
+          {isOwner && (
+            <div className="p-4 rounded-2xl bg-indigo-50/50 border border-indigo-100 flex flex-col sm:flex-row gap-2.5">
+              <input
+                type="text"
+                value={kiloanName}
+                onChange={(e) => setKiloanName(e.target.value)}
+                placeholder="Nama paket (misal: Cuci Kering)"
+                className="flex-1 px-4 py-2.5 rounded-xl border border-slate-200 text-xs sm:text-sm font-medium outline-none focus:border-indigo-600 bg-white"
+              />
+              <input
+                type="text"
+                inputMode="numeric"
+                value={kiloanPrice}
+                onChange={(e) => setKiloanPrice(formatRupiahInput(e.target.value))}
+                placeholder="Tarif / kg (mis. 6.000)"
+                className="w-full sm:w-40 px-4 py-2.5 rounded-xl border border-slate-200 text-xs sm:text-sm font-medium outline-none focus:border-indigo-600 bg-white"
+              />
+              <button
+                type="button"
+                onClick={addKiloanService}
+                disabled={!kiloanName.trim() || !kiloanPrice.trim()}
+                className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white text-xs font-bold transition-all shrink-0 flex items-center justify-center gap-1.5"
+              >
+                <Plus size={16} />
+                <span>Tambah Paket</span>
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Section 3: Tarif Satuan */}
@@ -596,14 +633,16 @@ export default function SettingsPage() {
                     <span className="font-extrabold text-indigo-700">
                       Rp {service.price.toLocaleString('id-ID')}
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => removeSatuanService(idx)}
-                      className="p-1 text-slate-400 hover:text-rose-600 rounded-lg transition-colors"
-                      aria-label="Hapus item satuan"
-                    >
-                      <Trash2 size={16} />
-                    </button>
+                    {isOwner && (
+                      <button
+                        type="button"
+                        onClick={() => removeSatuanService(idx)}
+                        className="p-1 text-slate-400 hover:text-rose-600 rounded-lg transition-colors"
+                        aria-label="Hapus item satuan"
+                      >
+                        <Trash2 size={16} />
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}
@@ -611,55 +650,53 @@ export default function SettingsPage() {
           )}
 
           {/* Add Satuan Row */}
-          <div className="p-4 rounded-2xl bg-indigo-50/50 border border-indigo-100 flex flex-col sm:flex-row gap-2.5">
-            <input
-              type="text"
-              value={satuanName}
-              onChange={(e) => setSatuanName(e.target.value)}
-              placeholder="Nama item pakaian (misal: Bedcover)"
-              className="flex-1 px-4 py-2.5 rounded-xl border border-slate-200 text-xs sm:text-sm font-medium outline-none focus:border-indigo-600 bg-white"
-            />
-            <input
-              type="number"
-              min="0"
-              inputMode="numeric"
-              value={satuanPrice}
-              onKeyDown={(e) => {
-                if (['-', '+', 'e', 'E', '.'].includes(e.key)) {
-                  e.preventDefault();
-                }
-              }}
-              onChange={(e) => setSatuanPrice(e.target.value.replace(/\D/g, ''))}
-              placeholder="Tarif satuan (Rp)"
-              className="w-full sm:w-36 px-4 py-2.5 rounded-xl border border-slate-200 text-xs sm:text-sm font-medium outline-none focus:border-indigo-600 bg-white [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-            />
-            <button
-              type="button"
-              onClick={addSatuanService}
-              disabled={!satuanName.trim() || !satuanPrice.trim()}
-              className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white text-xs font-bold transition-all shrink-0 flex items-center justify-center gap-1.5"
-            >
-              <Plus size={16} />
-              <span>Tambah Item</span>
-            </button>
-          </div>
+          {isOwner && (
+            <div className="p-4 rounded-2xl bg-indigo-50/50 border border-indigo-100 flex flex-col sm:flex-row gap-2.5">
+              <input
+                type="text"
+                value={satuanName}
+                onChange={(e) => setSatuanName(e.target.value)}
+                placeholder="Nama item pakaian (misal: Bedcover)"
+                className="flex-1 px-4 py-2.5 rounded-xl border border-slate-200 text-xs sm:text-sm font-medium outline-none focus:border-indigo-600 bg-white"
+              />
+              <input
+                type="text"
+                inputMode="numeric"
+                value={satuanPrice}
+                onChange={(e) => setSatuanPrice(formatRupiahInput(e.target.value))}
+                placeholder="Tarif (mis. 15.000)"
+                className="w-full sm:w-40 px-4 py-2.5 rounded-xl border border-slate-200 text-xs sm:text-sm font-medium outline-none focus:border-indigo-600 bg-white"
+              />
+              <button
+                type="button"
+                onClick={addSatuanService}
+                disabled={!satuanName.trim() || !satuanPrice.trim()}
+                className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white text-xs font-bold transition-all shrink-0 flex items-center justify-center gap-1.5"
+              >
+                <Plus size={16} />
+                <span>Tambah Item</span>
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Submit Button */}
-        <div className="pt-2">
-          <button
-            type="submit"
-            disabled={saving}
-            className="w-full py-4 px-6 rounded-2xl font-extrabold text-base bg-indigo-600 hover:bg-indigo-700 active:scale-95 disabled:opacity-60 text-white shadow-xl shadow-indigo-600/30 transition-all flex items-center justify-center gap-2"
-          >
-            <Save size={18} />
-            {saving ? (
-              <ButtonSpinner label="Menyimpan..." />
-            ) : (
-              <span>Simpan Semua Pengaturan</span>
-            )}
-          </button>
-        </div>
+        {isOwner && (
+          <div className="pt-2">
+            <button
+              type="submit"
+              disabled={saving}
+              className="w-full py-4 px-6 rounded-2xl font-extrabold text-base bg-indigo-600 hover:bg-indigo-700 active:scale-95 disabled:opacity-60 text-white shadow-xl shadow-indigo-600/30 transition-all flex items-center justify-center gap-2"
+            >
+              <Save size={18} />
+              {saving ? (
+                <ButtonSpinner label="Menyimpan..." />
+              ) : (
+                <span>Simpan Semua Pengaturan</span>
+              )}
+            </button>
+          </div>
+        )}
       </form>
 
       {/* MODAL: TAMBAH KARYAWAN */}

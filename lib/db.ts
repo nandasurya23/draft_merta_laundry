@@ -16,14 +16,15 @@ export function getPool(): Pool {
       connectionString.includes('neon.tech') ||
       connectionString.includes('sslmode=require');
     const isProduction = process.env.NODE_ENV === 'production';
+    const rejectUnauthorized = process.env.DB_SSL_REJECT_UNAUTHORIZED !== 'false';
 
     const newPool = new Pool({
       connectionString,
-      max: isProduction ? 10 : 20,
+      max: isProduction ? 5 : 20,
       min: 0,
       idleTimeoutMillis: 10000,
       connectionTimeoutMillis: 5000,
-      ssl: isProduction || isNeon ? { rejectUnauthorized: false } : undefined,
+      ssl: isProduction || isNeon ? { rejectUnauthorized } : undefined,
     });
 
     newPool.on('error', (err: Error) => {

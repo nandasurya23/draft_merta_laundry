@@ -2,6 +2,7 @@
 -- PostgreSQL
 
 -- Drop existing tables if they exist (for fresh start)
+DROP TABLE IF EXISTS login_rate_limits CASCADE;
 DROP TABLE IF EXISTS expenses CASCADE;
 DROP TABLE IF EXISTS transactions CASCADE;
 DROP TABLE IF EXISTS customers CASCADE;
@@ -16,10 +17,19 @@ CREATE TABLE users (
   role VARCHAR(20) NOT NULL DEFAULT 'KARYAWAN',
   failed_attempts INTEGER DEFAULT 0,
   locked_until TIMESTAMP,
+  token_version INTEGER NOT NULL DEFAULT 1,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE INDEX idx_users_id ON users(id);
+
+-- Persistent login rate-limiting table (Vercel Serverless safe)
+CREATE TABLE login_rate_limits (
+  ip_key VARCHAR(128) PRIMARY KEY,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  locked_until TIMESTAMPTZ,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 
 -- Customers table
 CREATE TABLE customers (

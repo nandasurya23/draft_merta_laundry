@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { query } from '@/lib/db';
 import { getCurrentSession } from '@/lib/auth';
-import { getPeriodDateRange, escapeCSV } from '@/lib/report-utils';
+import { getPeriodDateRange, escapeCSV, OUTLET_TIMEZONE } from '@/lib/report-utils';
+import { isValidUuid } from '@/lib/validation';
 
 interface ExportTransactionRow {
   invoice_number: string;
@@ -11,7 +12,6 @@ interface ExportTransactionRow {
   total_item: number;
   grand_total: number;
   payment_status: string;
-  laundry_status: string;
   created_by_name: string | null;
   paid_by_name: string | null;
   is_flagged: boolean;
@@ -45,7 +45,13 @@ export async function GET(req: NextRequest) {
 
     const customStart = rawStartDate && /^\d{4}-\d{2}-\d{2}$/.test(rawStartDate) ? rawStartDate : null;
     const customEnd = rawEndDate && /^\d{4}-\d{2}-\d{2}$/.test(rawEndDate) ? rawEndDate : null;
-    const userIdFilter = rawUserId && rawUserId.trim() ? rawUserId.trim() : null;
+    let userIdFilter: string | null = null;
+    if (rawUserId && rawUserId.trim()) {
+      if (!isValidUuid(rawUserId)) {
+        return NextResponse.json({ error: 'Filter pegawai tidak valid.' }, { status: 400 });
+      }
+      userIdFilter = rawUserId.trim();
+    }
 
     const { startDate, endDate } = getPeriodDateRange(period, customStart, customEnd);
 
@@ -59,7 +65,7 @@ export async function GET(req: NextRequest) {
     const result = await query<ExportTransactionRow>(
       `SELECT 
         invoice_number, date, customer_name, type, total_item,
-        grand_total, payment_status, laundry_status,
+        grand_total, payment_status,
         created_by_name, paid_by_name, is_flagged, flag_note
        FROM transactions
        WHERE date >= $1 AND date <= $2${userWhereSql}
@@ -77,7 +83,6 @@ export async function GET(req: NextRequest) {
       'Total Item',
       'Total (Rp)',
       'Pembayaran',
-      'Status Laundry',
       'Kasir Input',
       'Kasir Pelunas',
       'Status Masalah',
@@ -86,13 +91,12 @@ export async function GET(req: NextRequest) {
 
     const rows = transactions.map((t: ExportTransactionRow) => [
       escapeCSV(t.invoice_number),
-      escapeCSV(new Date(t.date).toLocaleDateString('id-ID')),
+      escapeCSV(new Date(t.date).toLocaleDateString('id-ID', { timeZone: OUTLET_TIMEZONE })),
       escapeCSV(t.customer_name),
       escapeCSV(t.type),
       escapeCSV(t.total_item),
       escapeCSV(t.grand_total),
       escapeCSV(t.payment_status === 'LUNAS' ? 'Lunas' : 'Belum Bayar'),
-      escapeCSV(t.laundry_status),
       escapeCSV(t.created_by_name || 'Kasir'),
       escapeCSV(t.paid_by_name || '-'),
       escapeCSV(t.is_flagged ? 'Bermasalah' : 'Normal'),

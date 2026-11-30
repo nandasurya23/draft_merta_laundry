@@ -17,8 +17,24 @@ export interface CashierRecapEntry {
   totalCashReceived: number;
 }
 
+export const OUTLET_TIMEZONE = 'Asia/Makassar';
+export const WITA_OFFSET_MS = 8 * 60 * 60 * 1000; // UTC+8 (WITA)
+
+function makeWitaDate(
+  year: number,
+  monthIndex: number,
+  day: number,
+  hour: number,
+  minute: number,
+  second: number,
+  ms: number
+): Date {
+  return new Date(Date.UTC(year, monthIndex, day, hour, minute, second, ms) - WITA_OFFSET_MS);
+}
+
 /**
- * Computes local start and end Date boundaries for a report period or custom date range.
+ * Computes WITA (Asia/Makassar, UTC+8) start and end Date boundaries deterministically,
+ * independent of the server's OS timezone (e.g. UTC on Vercel Serverless).
  */
 export function getPeriodDateRange(
   period: string,
@@ -26,37 +42,42 @@ export function getPeriodDateRange(
   customEnd?: string | null,
   now: Date = new Date()
 ): { startDate: Date; endDate: Date } {
-  let endDate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+  const shiftedNow = new Date(now.getTime() + WITA_OFFSET_MS);
+  const yNow = shiftedNow.getUTCFullYear();
+  const mNow = shiftedNow.getUTCMonth();
+  const dNow = shiftedNow.getUTCDate();
+
+  let endDate = makeWitaDate(yNow, mNow, dNow, 23, 59, 59, 999);
   let startDate: Date;
 
   if (customStart || customEnd) {
     if (customStart) {
       const [y, m, d] = customStart.split('-').map(Number);
-      startDate = new Date(y, (m || 1) - 1, d || 1, 0, 0, 0, 0);
+      startDate = makeWitaDate(y, (m || 1) - 1, d || 1, 0, 0, 0, 0);
     } else {
       startDate = new Date(0);
     }
     if (customEnd) {
       const [y, m, d] = customEnd.split('-').map(Number);
-      endDate = new Date(y, (m || 1) - 1, d || 1, 23, 59, 59, 999);
+      endDate = makeWitaDate(y, (m || 1) - 1, d || 1, 23, 59, 59, 999);
     }
     return { startDate, endDate };
   }
 
   switch (period) {
     case 'today':
-      startDate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+      startDate = makeWitaDate(yNow, mNow, dNow, 0, 0, 0, 0);
       break;
     case 'week': {
-      const day = now.getDay();
-      startDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - day, 0, 0, 0, 0);
+      const dayOfWeek = shiftedNow.getUTCDay();
+      startDate = makeWitaDate(yNow, mNow, dNow - dayOfWeek, 0, 0, 0, 0);
       break;
     }
     case 'month':
-      startDate = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+      startDate = makeWitaDate(yNow, mNow, 1, 0, 0, 0, 0);
       break;
     case 'year':
-      startDate = new Date(now.getFullYear(), 0, 1, 0, 0, 0, 0);
+      startDate = makeWitaDate(yNow, 0, 1, 0, 0, 0, 0);
       break;
     case 'all':
     default:

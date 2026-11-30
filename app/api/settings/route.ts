@@ -5,6 +5,11 @@ import { UpdateSettingsSchema } from '@/lib/validation';
 
 export async function GET() {
   try {
+    const session = await getCurrentSession();
+    if (!session) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+
     const result = await query('SELECT * FROM settings WHERE id = 1');
 
     if (result.rows.length === 0) {
@@ -54,23 +59,34 @@ export async function PUT(req: NextRequest) {
 
     const { laundryName, address, phone, kiloanPrices, satuanPrices } = validation.data;
 
+    const updates: string[] = ['updated_at = CURRENT_TIMESTAMP'];
+    const values: unknown[] = [];
+    let paramIndex = 1;
+
+    if (laundryName !== undefined) {
+      updates.push(`laundry_name = $${paramIndex++}`);
+      values.push(laundryName);
+    }
+    if (address !== undefined) {
+      updates.push(`address = $${paramIndex++}`);
+      values.push(address);
+    }
+    if (phone !== undefined) {
+      updates.push(`phone = $${paramIndex++}`);
+      values.push(phone);
+    }
+    if (kiloanPrices !== undefined) {
+      updates.push(`kiloan_prices = $${paramIndex++}`);
+      values.push(JSON.stringify(kiloanPrices));
+    }
+    if (satuanPrices !== undefined) {
+      updates.push(`satuan_prices = $${paramIndex++}`);
+      values.push(satuanPrices ? JSON.stringify(satuanPrices) : '[]');
+    }
+
     const result = await query(
-      `UPDATE settings SET 
-        laundry_name = COALESCE($1, laundry_name),
-        address = COALESCE($2, address),
-        phone = COALESCE($3, phone),
-        kiloan_prices = COALESCE($4, kiloan_prices),
-        satuan_prices = COALESCE($5, satuan_prices),
-        updated_at = CURRENT_TIMESTAMP
-       WHERE id = 1
-       RETURNING *`,
-      [
-        laundryName || null,
-        address || null,
-        phone || null,
-        kiloanPrices ? JSON.stringify(kiloanPrices) : null,
-        satuanPrices ? JSON.stringify(satuanPrices) : null,
-      ]
+      `UPDATE settings SET ${updates.join(', ')} WHERE id = 1 RETURNING *`,
+      values
     );
 
     if (result.rows.length === 0) {

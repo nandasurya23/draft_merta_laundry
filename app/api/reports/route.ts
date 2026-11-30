@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { query } from '@/lib/db';
 import { getCurrentSession } from '@/lib/auth';
 import { getPeriodDateRange, mergeCashierRecap } from '@/lib/report-utils';
+import { isValidUuid } from '@/lib/validation';
 
 export async function GET(req: NextRequest) {
   try {
@@ -20,6 +21,10 @@ export async function GET(req: NextRequest) {
     const rawStartDate = req.nextUrl.searchParams.get('startDate');
     const rawEndDate = req.nextUrl.searchParams.get('endDate');
     const rawUserId = req.nextUrl.searchParams.get('userId');
+    const rawFilter = req.nextUrl.searchParams.get('filter') || 'ALL';
+    const summaryOnly = req.nextUrl.searchParams.get('summaryOnly') === 'true';
+    const listFilter: 'ALL' | 'BELUM_BAYAR' | 'FLAGGED' =
+      rawFilter === 'BELUM_BAYAR' || rawFilter === 'FLAGGED' ? rawFilter : 'ALL';
 
     let customStart: string | null = null;
     let customEnd: string | null = null;
@@ -31,22 +36,35 @@ export async function GET(req: NextRequest) {
     } else {
       customStart = rawStartDate && /^\d{4}-\d{2}-\d{2}$/.test(rawStartDate) ? rawStartDate : null;
       customEnd = rawEndDate && /^\d{4}-\d{2}-\d{2}$/.test(rawEndDate) ? rawEndDate : null;
-      userIdFilter = rawUserId && rawUserId.trim() ? rawUserId.trim() : null;
+      if (rawUserId && rawUserId.trim()) {
+        if (!isValidUuid(rawUserId)) {
+          return NextResponse.json({ error: 'Filter pegawai tidak valid.' }, { status: 400 });
+        }
+        userIdFilter = rawUserId.trim();
+      }
     }
 
     const { startDate, endDate } = getPeriodDateRange(period, customStart, customEnd);
 
     const statsParams: unknown[] = [startDate, endDate];
     let userWhereSql = '';
+    let paidUserWhereSql = '';
     if (userIdFilter) {
       statsParams.push(userIdFilter);
       userWhereSql = ` AND (created_by_user_id = $3 OR paid_by_user_id = $3)`;
+      paidUserWhereSql = ` AND COALESCE(paid_by_user_id, created_by_user_id) = $3`;
     }
+
+    const listFilterSql =
+      listFilter === 'BELUM_BAYAR'
+        ? ` AND payment_status = 'BELUM_BAYAR'`
+        : listFilter === 'FLAGGED'
+        ? ` AND is_flagged = TRUE`
+        : '';
 
     const statsPromise = query(
       `SELECT 
         COUNT(*) as total_transactions,
-        COALESCE(SUM(CASE WHEN payment_status = 'LUNAS' THEN grand_total ELSE 0 END), 0) as total_lunas,
         COALESCE(SUM(CASE WHEN payment_status = 'BELUM_BAYAR' THEN grand_total ELSE 0 END), 0) as total_belum_bayar,
         COALESCE(SUM(grand_total), 0) as total_omzet,
         COALESCE(SUM(CASE WHEN is_flagged = TRUE THEN 1 ELSE 0 END), 0) as total_flagged
@@ -55,8 +73,20 @@ export async function GET(req: NextRequest) {
       statsParams
     );
 
+    // Cash received (Lunas) uses settlement timestamp COALESCE(paid_at, date) so it matches cashierRecap exactly
+    const cashInPromise = query(
+      `SELECT COALESCE(SUM(grand_total), 0) as total_lunas
+       FROM transactions
+       WHERE payment_status = 'LUNAS'
+         AND COALESCE(paid_at, date) >= $1
+         AND COALESCE(paid_at, date) <= $2${paidUserWhereSql}`,
+      statsParams
+    );
+
+    const includeDetails = session.role === 'OWNER' && !summaryOnly;
+
     const createdRecapPromise =
-      session.role === 'OWNER'
+      includeDetails
         ? query(
             `SELECT
               COALESCE(created_by_name, 'Kasir') AS cashier_name,
@@ -69,7 +99,7 @@ export async function GET(req: NextRequest) {
         : Promise.resolve({ rows: [] });
 
     const paidRecapPromise =
-      session.role === 'OWNER'
+      includeDetails
         ? query(
             `SELECT
               COALESCE(paid_by_name, created_by_name, 'Kasir') AS cashier_name,
@@ -85,14 +115,14 @@ export async function GET(req: NextRequest) {
         : Promise.resolve({ rows: [] });
 
     const transactionsPromise =
-      session.role === 'OWNER'
+      includeDetails
         ? query(
             `SELECT
               id, invoice_number, date, customer_name, grand_total,
               payment_status, created_by_name, paid_by_name, paid_at,
               is_flagged, flag_note, last_edited_by_name, last_edit_note
              FROM transactions
-             WHERE date >= $1 AND date <= $2${userWhereSql}
+             WHERE date >= $1 AND date <= $2${userWhereSql}${listFilterSql}
              ORDER BY date DESC
              LIMIT 100`,
             statsParams
@@ -100,7 +130,7 @@ export async function GET(req: NextRequest) {
         : Promise.resolve({ rows: [] });
 
     const editedTransactionsPromise =
-      session.role === 'OWNER'
+      includeDetails
         ? query(
             `SELECT id, invoice_number, customer_name, grand_total, last_edited_by_name, last_edit_note, updated_at
              FROM transactions
@@ -114,7 +144,7 @@ export async function GET(req: NextRequest) {
         : Promise.resolve({ rows: [] });
 
     const expensesSummaryPromise =
-      session.role === 'OWNER'
+      includeDetails
         ? query(
             `SELECT COALESCE(SUM(amount), 0) AS total_expenses
              FROM expenses
@@ -124,7 +154,7 @@ export async function GET(req: NextRequest) {
         : Promise.resolve({ rows: [{ total_expenses: 0 }] });
 
     const expensesListPromise =
-      session.role === 'OWNER'
+      includeDetails
         ? query(
             `SELECT id, date, title, amount, created_by_name
              FROM expenses
@@ -137,6 +167,7 @@ export async function GET(req: NextRequest) {
 
     const [
       result,
+      cashInResult,
       createdRecapResult,
       paidRecapResult,
       transactionsResult,
@@ -145,6 +176,7 @@ export async function GET(req: NextRequest) {
       expensesListResult,
     ] = await Promise.all([
       statsPromise,
+      cashInPromise,
       createdRecapPromise,
       paidRecapPromise,
       transactionsPromise,
@@ -163,13 +195,14 @@ export async function GET(req: NextRequest) {
     );
 
     const data = result.rows[0];
-    const totalLunas = parseInt(data.total_lunas);
+    const totalLunas = parseInt(String(cashInResult.rows[0]?.total_lunas || 0), 10);
     const totalExpenses = parseInt(String(expensesSummaryResult.rows[0]?.total_expenses || 0), 10);
-    const netCash = totalLunas - totalExpenses;
+    const netCash = userIdFilter ? totalLunas : totalLunas - totalExpenses;
 
     return NextResponse.json({
       data: {
         period,
+        isFilteredByUser: Boolean(userIdFilter),
         totalTransactions: parseInt(data.total_transactions),
         totalOmzet: parseInt(data.total_omzet),
         totalLunas,

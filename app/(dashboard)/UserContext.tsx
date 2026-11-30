@@ -21,9 +21,15 @@ const UserContext = createContext<UserContextType>({
   refreshUser: async () => {},
 });
 
-export function UserProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<UserSession | null>(null);
-  const [loading, setLoading] = useState(true);
+export function UserProvider({
+  children,
+  initialUser = null,
+}: {
+  children: React.ReactNode;
+  initialUser?: UserSession | null;
+}) {
+  const [user, setUser] = useState<UserSession | null>(initialUser);
+  const [loading, setLoading] = useState(initialUser === null);
 
   const fetchUser = useCallback(async () => {
     try {
@@ -40,6 +46,8 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
+    if (initialUser !== null) return;
+
     let ignore = false;
     async function loadInitialUser() {
       try {
@@ -61,7 +69,7 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
     return () => {
       ignore = true;
     };
-  }, []);
+  }, [initialUser]);
 
   return (
     <UserContext.Provider value={{ user, loading, refreshUser: fetchUser }}>

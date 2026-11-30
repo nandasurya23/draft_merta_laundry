@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { query } from '@/lib/db';
-import { getCurrentSession, hashPin, verifyPin } from '@/lib/auth';
-import { UpdateUserSchema } from '@/lib/validation';
+import { getCurrentSession, hashPin, verifyPin, invalidateUserSessionCache } from '@/lib/auth';
+import { UpdateUserSchema, isValidUuid } from '@/lib/validation';
 
 export async function PATCH(
   req: NextRequest,
@@ -21,6 +21,10 @@ export async function PATCH(
     }
 
     const { id } = await params;
+    if (!isValidUuid(id)) {
+      return NextResponse.json({ error: 'ID karyawan tidak valid' }, { status: 400 });
+    }
+
     const body = await req.json();
     const validation = UpdateUserSchema.safeParse(body);
     if (!validation.success) {
@@ -68,14 +72,36 @@ export async function PATCH(
 
     values.push(id);
 
-    const result = await query(
-      `UPDATE users SET ${updates.join(', ')} WHERE id = $${paramIndex} RETURNING id, name, role, created_at`,
-      values
-    );
+    let result;
+    if (pinHash !== undefined) {
+      // Increment token_version to revoke existing sessions when PIN changes (with 42703 fallback)
+      try {
+        result = await query(
+          `UPDATE users SET ${updates.join(', ')}, token_version = COALESCE(token_version, 1) + 1 WHERE id = $${paramIndex} RETURNING id, name, role, created_at`,
+          values
+        );
+      } catch (dbErr: unknown) {
+        if ((dbErr as { code?: string })?.code === '42703') {
+          result = await query(
+            `UPDATE users SET ${updates.join(', ')} WHERE id = $${paramIndex} RETURNING id, name, role, created_at`,
+            values
+          );
+        } else {
+          throw dbErr;
+        }
+      }
+    } else {
+      result = await query(
+        `UPDATE users SET ${updates.join(', ')} WHERE id = $${paramIndex} RETURNING id, name, role, created_at`,
+        values
+      );
+    }
 
     if (result.rows.length === 0) {
       return NextResponse.json({ error: 'Karyawan tidak ditemukan' }, { status: 404 });
     }
+
+    invalidateUserSessionCache(id);
 
     return NextResponse.json(
       { data: result.rows[0], message: 'Data karyawan berhasil diperbarui' },
@@ -105,6 +131,9 @@ export async function DELETE(
     }
 
     const { id } = await params;
+    if (!isValidUuid(id)) {
+      return NextResponse.json({ error: 'ID karyawan tidak valid' }, { status: 400 });
+    }
 
     // Prevent deleting oneself
     if (session.userId === id) {
@@ -132,6 +161,8 @@ export async function DELETE(
     if (result.rows.length === 0) {
       return NextResponse.json({ error: 'Karyawan tidak ditemukan' }, { status: 404 });
     }
+
+    invalidateUserSessionCache(id);
 
     return NextResponse.json(
       { success: true, message: `Akun ${result.rows[0].name} berhasil dihapus` },

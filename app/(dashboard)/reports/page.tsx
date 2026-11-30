@@ -25,6 +25,8 @@ import { SkeletonCard } from '@/components/ui/Skeleton';
 import { ButtonSpinner } from '@/components/ui/Spinner';
 import { DatePicker, getTodayLocalString } from '@/components/ui/DatePicker';
 import { SelectDropdown } from '@/components/ui/SelectDropdown';
+import { formatRupiahInput, parseRupiahInput } from '@/lib/format';
+import { getCached, setCached, invalidateCache } from '@/lib/client-cache';
 
 interface CashierRecapItem {
   cashierName: string;
@@ -74,6 +76,7 @@ interface ExpenseItem {
 }
 
 interface Stats {
+  isFilteredByUser?: boolean;
   totalTransactions: number;
   totalOmzet: number;
   totalLunas: number;
@@ -90,13 +93,15 @@ interface Stats {
 export default function ReportsPage() {
   const router = useRouter();
   const { user, loading: checkingRole } = useUser();
-  const [stats, setStats] = useState<Stats | null>(null);
-  const [loading, setLoading] = useState(true);
+  const initialReportCache = getCached<Stats>('/api/reports?period=today');
+  const [stats, setStats] = useState<Stats | null>(() => initialReportCache?.data ?? null);
+  const [loading, setLoading] = useState(() => !initialReportCache);
+  const [refreshing, setRefreshing] = useState(false);
   const [period, setPeriod] = useState<'today' | 'week' | 'month' | 'year' | 'all'>('today');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [selectedUserId, setSelectedUserId] = useState('');
-  const [users, setUsers] = useState<UserOption[]>([]);
+  const [users, setUsers] = useState<UserOption[]>(() => getCached<UserOption[]>('/api/users')?.data ?? []);
   const [listFilter, setListFilter] = useState<'ALL' | 'BELUM_BAYAR' | 'FLAGGED'>('ALL');
   const [exporting, setExporting] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -122,11 +127,18 @@ export default function ReportsPage() {
     let ignore = false;
     async function loadUsers() {
       if (!user || user.role !== 'OWNER') return;
+      const cached = getCached<UserOption[]>('/api/users');
+      if (cached?.isFresh) {
+        setUsers(cached.data);
+        return;
+      }
       try {
         const res = await fetch('/api/users');
         if (res.ok && !ignore) {
           const data = await res.json();
-          setUsers(data.data || []);
+          const rows = data.data || [];
+          setUsers(rows);
+          setCached('/api/users', rows, 120_000);
         }
       } catch (error) {
         console.error('Failed to fetch users:', error);
@@ -139,39 +151,55 @@ export default function ReportsPage() {
   }, [user]);
 
   useEffect(() => {
-    let ignore = false;
-    async function fetchStats() {
-      setLoading(true);
-      try {
-        const params = new URLSearchParams();
-        params.append('period', period);
-        if (startDate) params.append('startDate', startDate);
-        if (endDate) params.append('endDate', endDate);
-        if (selectedUserId) params.append('userId', selectedUserId);
+    const controller = new AbortController();
+    const params = new URLSearchParams();
+    params.append('period', period);
+    if (startDate) params.append('startDate', startDate);
+    if (endDate) params.append('endDate', endDate);
+    if (selectedUserId) params.append('userId', selectedUserId);
+    if (listFilter !== 'ALL') params.append('filter', listFilter);
+    const url = `/api/reports?${params.toString()}`;
 
-        const res = await fetch(`/api/reports?${params.toString()}`);
-        if (res.ok && !ignore) {
+    async function fetchStats() {
+      const cached = getCached<Stats>(url);
+      if (cached) {
+        setStats(cached.data);
+        setLoading(false);
+        setRefreshing(true);
+      } else {
+        setRefreshing(true);
+      }
+
+      try {
+        const res = await fetch(url, { signal: controller.signal });
+        if (res.ok && !controller.signal.aborted) {
           const data = await res.json();
           setStats(data.data);
+          setCached(url, data.data, 20_000);
         }
       } catch (error) {
-        console.error('Failed to fetch stats:', error);
+        if ((error as { name?: string })?.name !== 'AbortError') {
+          console.error('Failed to fetch stats:', error);
+        }
       } finally {
-        if (!ignore) setLoading(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     }
 
     fetchStats();
     return () => {
-      ignore = true;
+      controller.abort();
     };
-  }, [period, startDate, endDate, selectedUserId, refreshKey]);
+  }, [period, startDate, endDate, selectedUserId, listFilter, refreshKey]);
 
   async function handleSaveExpense(e: React.FormEvent) {
     e.preventDefault();
     setExpenseError('');
 
-    const numericAmount = parseInt(expenseAmount, 10) || 0;
+    const numericAmount = parseRupiahInput(expenseAmount);
     if (!expenseTitle.trim()) {
       setExpenseError('Keterangan pengeluaran wajib diisi.');
       return;
@@ -197,6 +225,7 @@ export default function ReportsPage() {
         setExpenseError(data.error || 'Gagal menyimpan pengeluaran.');
         return;
       }
+      invalidateCache('/api/reports');
       setShowExpenseModal(false);
       setExpenseTitle('');
       setExpenseAmount('');
@@ -209,14 +238,36 @@ export default function ReportsPage() {
   }
 
   async function handleDeleteExpense(id: string) {
+    const prevStats = stats;
     setDeletingExpenseId(id);
+    // Optimistic UI removal of expense
+    if (stats && stats.expenses) {
+      const target = stats.expenses.find((e) => e.id === id);
+      if (target) {
+        const nextExpenses = stats.expenses.filter((e) => e.id !== id);
+        const nextTotalExpenses = Math.max(0, (stats.totalExpenses || 0) - target.amount);
+        const nextNetCash = stats.isFilteredByUser
+          ? stats.totalLunas
+          : stats.totalLunas - nextTotalExpenses;
+        setStats({
+          ...stats,
+          expenses: nextExpenses,
+          totalExpenses: nextTotalExpenses,
+          netCash: nextNetCash,
+        });
+      }
+    }
     try {
       const res = await fetch(`/api/expenses/${id}`, { method: 'DELETE' });
       if (res.ok) {
+        invalidateCache('/api/reports');
         setRefreshKey((k) => k + 1);
+      } else {
+        setStats(prevStats);
       }
     } catch (error) {
       console.error('Failed to delete expense:', error);
+      setStats(prevStats);
     } finally {
       setDeletingExpenseId(null);
     }
@@ -239,6 +290,7 @@ export default function ReportsPage() {
         a.href = url;
         a.download = `laporan_merta_${startDate || period}.csv`;
         a.click();
+        setTimeout(() => window.URL.revokeObjectURL(url), 1000);
       }
     } catch (error) {
       console.error('Failed to export:', error);
@@ -380,14 +432,18 @@ export default function ReportsPage() {
       </div>
 
       {/* Stats Cards */}
-      {loading ? (
+      {loading && !stats ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {[...Array(4)].map((_, i) => (
             <SkeletonCard key={i} />
           ))}
         </div>
       ) : stats ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div
+          className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 transition-opacity duration-150 ${
+            refreshing ? 'opacity-75' : 'opacity-100'
+          }`}
+        >
           {/* Total Omzet */}
           <div className="bg-white rounded-3xl p-5 shadow-sm border-2 border-indigo-100">
             <div className="flex items-center justify-between mb-2">
@@ -517,7 +573,9 @@ export default function ReportsPage() {
                   (stats.netCash ?? stats.totalLunas) >= 0 ? 'text-emerald-800' : 'text-rose-800'
                 }`}
               >
-                Kas Bersih (Kas Masuk − Pengeluaran)
+                {stats.isFilteredByUser
+                  ? 'Total Kas Diterima Pegawai'
+                  : 'Kas Bersih (Kas Masuk − Pengeluaran)'}
               </span>
               <p
                 className={`text-2xl font-extrabold mt-1 ${
@@ -527,7 +585,9 @@ export default function ReportsPage() {
                 Rp {(stats.netCash ?? stats.totalLunas).toLocaleString('id-ID')}
               </p>
               <p className="text-xs text-slate-600 mt-0.5">
-                Sisa uang tunai bersih setelah pengeluaran
+                {stats.isFilteredByUser
+                  ? 'Pengeluaran outlet tidak dikurangkan saat filter per pegawai aktif'
+                  : 'Sisa uang tunai bersih setelah pengeluaran'}
               </p>
             </div>
             <div
@@ -880,11 +940,11 @@ export default function ReportsPage() {
                   Nominal (Rp) *
                 </label>
                 <input
-                  type="number"
-                  min="1"
+                  type="text"
+                  inputMode="numeric"
                   value={expenseAmount}
-                  onChange={(e) => setExpenseAmount(e.target.value)}
-                  placeholder="Contoh: 50000"
+                  onChange={(e) => setExpenseAmount(formatRupiahInput(e.target.value))}
+                  placeholder="Contoh: 50.000"
                   className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-bold text-slate-900 outline-none focus:border-orange-500"
                   required
                 />

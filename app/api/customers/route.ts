@@ -1,12 +1,20 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { query } from '@/lib/db';
-import { CreateCustomerSchema } from '@/lib/validation';
+import { getCurrentSession } from '@/lib/auth';
+import { CreateCustomerSchema, parsePaginationParams } from '@/lib/validation';
 
 export async function GET(req: NextRequest) {
   try {
+    const session = await getCurrentSession();
+    if (!session) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+
     const search = req.nextUrl.searchParams.get('search') || '';
-    const limit = parseInt(req.nextUrl.searchParams.get('limit') || '50');
-    const offset = parseInt(req.nextUrl.searchParams.get('offset') || '0');
+    const { limit, offset } = parsePaginationParams(req.nextUrl.searchParams, {
+      defaultLimit: 50,
+      maxLimit: 100,
+    });
 
     let sql = 'SELECT id, name, phone, custom_kiloan_price, custom_items, total_transactions, total_spent, created_at FROM customers';
     const params: unknown[] = [];
@@ -19,7 +27,7 @@ export async function GET(req: NextRequest) {
     const countSql = `SELECT COUNT(*) as count FROM customers ${search ? 'WHERE name ILIKE $1 OR phone ILIKE $1' : ''}`;
     const countParams = search ? [`%${search}%`] : [];
 
-    const dataSql = `${sql} ORDER BY created_at DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`;
+    const dataSql = `${sql} ORDER BY created_at DESC, id DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`;
     const dataParams = [...params, limit, offset];
 
     const [countResult, result] = await Promise.all([
@@ -46,6 +54,11 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
+    const session = await getCurrentSession();
+    if (!session) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+
     const body = await req.json();
 
     const validation = CreateCustomerSchema.safeParse(body);

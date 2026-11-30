@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { query } from '@/lib/db';
 import { getCurrentSession } from '@/lib/auth';
+import { isValidUuid } from '@/lib/validation';
 
 export async function DELETE(
   req: NextRequest,
@@ -20,6 +21,9 @@ export async function DELETE(
     }
 
     const { id } = await params;
+    if (!isValidUuid(id)) {
+      return NextResponse.json({ error: 'ID pengeluaran tidak valid.' }, { status: 400 });
+    }
     const result = await query(
       'DELETE FROM expenses WHERE id = $1 RETURNING id',
       [id]
