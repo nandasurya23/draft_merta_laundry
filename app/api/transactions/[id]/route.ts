@@ -1,14 +1,24 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { query, getClient } from '@/lib/db';
 import { getCurrentSession } from '@/lib/auth';
-import { UpdateTransactionSchema } from '@/lib/validation';
+import { UpdateTransactionSchema, isValidUuid } from '@/lib/validation';
+import { calculateTransactionTotals } from '@/lib/report-utils';
 
 export async function GET(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const session = await getCurrentSession();
+    if (!session) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+
     const { id } = await params;
+    if (!isValidUuid(id)) {
+      return NextResponse.json({ error: 'ID transaksi tidak valid' }, { status: 400 });
+    }
+
     const result = await query('SELECT * FROM transactions WHERE id = $1', [id]);
 
     if (result.rows.length === 0) {
@@ -35,6 +45,10 @@ export async function PATCH(
     }
 
     const { id } = await params;
+    if (!isValidUuid(id)) {
+      return NextResponse.json({ error: 'ID transaksi tidak valid' }, { status: 400 });
+    }
+
     const body = await req.json();
     const validation = UpdateTransactionSchema.safeParse(body);
     if (!validation.success) {
@@ -52,7 +66,6 @@ export async function PATCH(
       kiloDetail,
       unitDetail,
       paymentStatus,
-      laundryStatus,
       isFlagged,
       flagNote,
     } = validation.data;
@@ -160,25 +173,10 @@ export async function PATCH(
           );
         }
 
-        let grandTotal = 0;
-        let totalItem = 0;
-
-        if (nextKiloDetail) {
-          grandTotal += Math.round(nextKiloDetail.weight * nextKiloDetail.pricePerKg);
-          totalItem += nextKiloDetail.totalItemCount || 0;
-        }
-
-        if (nextUnitDetail) {
-          grandTotal += nextUnitDetail.items.reduce(
-            (sum: number, item: { qty: number; unitPrice: number }) =>
-              sum + Math.round(item.qty * item.unitPrice),
-            0
-          );
-          totalItem += nextUnitDetail.items.reduce(
-            (sum: number, item: { qty: number }) => sum + item.qty,
-            0
-          );
-        }
+        const { grandTotal, totalItem } = calculateTransactionTotals(
+          nextKiloDetail,
+          nextUnitDetail
+        );
 
         const oldTotal = Number(existing.grand_total);
         const totalDiff = grandTotal - oldTotal;
@@ -239,10 +237,6 @@ export async function PATCH(
           updates.push(`paid_at = NULL`);
         }
       }
-      if (laundryStatus) {
-        updates.push(`laundry_status = $${paramIndex++}`);
-        values.push(laundryStatus);
-      }
       if (isFlagged !== undefined) {
         updates.push(`is_flagged = $${paramIndex++}`);
         values.push(isFlagged);
@@ -296,10 +290,13 @@ export async function DELETE(
       );
     }
 
+    const { id } = await params;
+    if (!isValidUuid(id)) {
+      return NextResponse.json({ error: 'ID transaksi tidak valid' }, { status: 400 });
+    }
+
     const client = await getClient();
     try {
-      const { id } = await params;
-
       await client.query('BEGIN');
 
     const txnResult = await client.query(

@@ -1,8 +1,9 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { Lock, AlertCircle, CheckCircle2, Delete, ArrowRight } from 'lucide-react';
+import { clearAllCache } from '@/lib/client-cache';
 
 export default function LoginPage() {
   const [pin, setPin] = useState('');
@@ -11,7 +12,7 @@ export default function LoginPage() {
   const [success, setSuccess] = useState(false);
   const router = useRouter();
 
-  async function triggerLogin(pinToSubmit: string) {
+  const triggerLogin = useCallback(async (pinToSubmit: string) => {
     if (loading || pinToSubmit.length !== 4) return;
     setError('');
     setLoading(true);
@@ -32,33 +33,55 @@ export default function LoginPage() {
       }
 
       setSuccess(true);
-      setTimeout(() => router.push('/'), 800);
+      clearAllCache();
+      router.replace('/');
+      router.refresh();
     } catch {
       setError('Gagal terhubung ke server');
       setLoading(false);
     }
-  }
+  }, [loading, router]);
 
-  function handleKeypadPress(num: string) {
+  const handleKeypadPress = useCallback((num: string) => {
     if (loading || success) return;
-    if (pin.length < 4) {
-      const nextPin = pin + num;
-      setPin(nextPin);
+    setPin((prev) => {
+      if (prev.length >= 4) return prev;
+      const nextPin = prev + num;
       if (nextPin.length === 4) {
-        triggerLogin(nextPin);
+        void triggerLogin(nextPin);
       }
-    }
-  }
+      return nextPin;
+    });
+  }, [loading, success, triggerLogin]);
 
-  function handleBackspace() {
+  const handleBackspace = useCallback(() => {
     if (loading || success) return;
     setPin((prev) => prev.slice(0, -1));
-  }
+  }, [loading, success]);
 
-  function handleClear() {
+  const handleClear = useCallback(() => {
     if (loading || success) return;
     setPin('');
-  }
+  }, [loading, success]);
+
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (loading || success) return;
+      if (e.key >= '0' && e.key <= '9') {
+        e.preventDefault();
+        handleKeypadPress(e.key);
+      } else if (e.key === 'Backspace') {
+        e.preventDefault();
+        handleBackspace();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        handleClear();
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [loading, success, handleKeypadPress, handleBackspace, handleClear]);
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();

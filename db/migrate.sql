@@ -9,7 +9,18 @@ CREATE TABLE IF NOT EXISTS users (
   role VARCHAR(20) NOT NULL DEFAULT 'KARYAWAN',
   failed_attempts INTEGER DEFAULT 0,
   locked_until TIMESTAMP,
+  token_version INTEGER NOT NULL DEFAULT 1,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 1;
+
+-- 1b. Persistent login rate-limiting table (Vercel Serverless safe)
+CREATE TABLE IF NOT EXISTS login_rate_limits (
+  ip_key VARCHAR(128) PRIMARY KEY,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  locked_until TIMESTAMPTZ,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 -- 2. Customers table

@@ -4,10 +4,18 @@ import { jwtVerify } from 'jose';
 const SESSION_COOKIE_NAME = 'session';
 
 const publicRoutes = ['/login', '/api/auth/login'];
+const DEV_FALLBACK_SECRET = 'default-dev-secret-change-in-production';
 
-const key = new TextEncoder().encode(
-  process.env.SESSION_SECRET || 'default-dev-secret-change-in-production'
-);
+function getMiddlewareSecretKey(): Uint8Array {
+  const secret = process.env.SESSION_SECRET;
+  if (!secret) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('SESSION_SECRET environment variable is required in production');
+    }
+    return new TextEncoder().encode(DEV_FALLBACK_SECRET);
+  }
+  return new TextEncoder().encode(secret);
+}
 
 export async function middleware(request: NextRequest) {
   const pathname = request.nextUrl.pathname;
@@ -30,7 +38,7 @@ export async function middleware(request: NextRequest) {
 
   // Verify token
   try {
-    const verified = await jwtVerify(token, key);
+    const verified = await jwtVerify(token, getMiddlewareSecretKey());
     const payload = verified.payload as { userId?: string; userName?: string; role?: string };
 
     // Block non-owner from /reports page

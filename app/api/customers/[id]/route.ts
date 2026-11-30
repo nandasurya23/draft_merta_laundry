@@ -1,13 +1,22 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { query } from '@/lib/db';
-import { UpdateCustomerSchema } from '@/lib/validation';
+import { getCurrentSession } from '@/lib/auth';
+import { UpdateCustomerSchema, isValidUuid } from '@/lib/validation';
 
 export async function PATCH(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const session = await getCurrentSession();
+    if (!session) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+
     const { id } = await params;
+    if (!isValidUuid(id)) {
+      return NextResponse.json({ error: 'ID pelanggan tidak valid' }, { status: 400 });
+    }
     const body = await req.json();
     const validation = UpdateCustomerSchema.safeParse(body);
     if (!validation.success) {
@@ -70,7 +79,22 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const session = await getCurrentSession();
+    if (!session) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+
+    if (session.role !== 'OWNER') {
+      return NextResponse.json(
+        { error: 'Hanya Owner yang berhak menghapus data pelanggan.' },
+        { status: 403 }
+      );
+    }
+
     const { id } = await params;
+    if (!isValidUuid(id)) {
+      return NextResponse.json({ error: 'ID pelanggan tidak valid' }, { status: 400 });
+    }
     const result = await query('DELETE FROM customers WHERE id = $1 RETURNING id', [
       id,
     ]);

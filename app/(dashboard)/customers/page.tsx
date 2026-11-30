@@ -14,8 +14,20 @@ import {
   ShoppingBag,
   Search,
   X,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import { SkeletonCustomerCard } from '@/components/ui/Skeleton';
+import { useUser } from '../UserContext';
+import { formatRupiahInput, parseRupiahInput } from '@/lib/format';
+import { getCached, setCached, invalidateCache } from '@/lib/client-cache';
+
+const ITEMS_PER_PAGE = 20;
+
+interface CustomersListCache {
+  data: Customer[];
+  total: number;
+}
 
 interface CustomItem {
   name: string;
@@ -32,8 +44,17 @@ interface Customer {
 }
 
 export default function CustomersPage() {
-  const [customers, setCustomers] = useState<Customer[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { user } = useUser();
+  const isOwner = user?.role === 'OWNER';
+  const initialCache = getCached<CustomersListCache>(
+    `/api/customers?limit=${ITEMS_PER_PAGE}&offset=0`
+  );
+  const [customers, setCustomers] = useState<Customer[]>(() => initialCache?.data.data ?? []);
+  const [total, setTotal] = useState(() => initialCache?.data.total ?? 0);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [loading, setLoading] = useState(() => !initialCache);
+  const [refreshing, setRefreshing] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
@@ -42,7 +63,8 @@ export default function CustomersPage() {
   useEffect(() => {
     const timer = setTimeout(() => {
       setDebouncedSearch(search);
-    }, 250);
+      setCurrentPage(1);
+    }, 350);
     return () => clearTimeout(timer);
   }, [search]);
 
@@ -61,21 +83,61 @@ export default function CustomersPage() {
   });
 
   useEffect(() => {
-    fetchCustomers();
-  }, []);
+    const controller = new AbortController();
+    const params = new URLSearchParams();
+    if (debouncedSearch.trim()) params.append('search', debouncedSearch.trim());
+    params.append('limit', String(ITEMS_PER_PAGE));
+    params.append('offset', String((currentPage - 1) * ITEMS_PER_PAGE));
+    const url = `/api/customers?${params.toString()}`;
 
-  async function fetchCustomers() {
-    try {
-      const res = await fetch('/api/customers');
-      if (res.ok) {
-        const data = await res.json();
-        setCustomers(data.data || []);
+    async function loadCustomers() {
+      const cached = getCached<CustomersListCache>(url);
+      if (cached) {
+        setCustomers(cached.data.data);
+        setTotal(cached.data.total);
+        setLoading(false);
+        setRefreshing(true);
+      } else {
+        setRefreshing(true);
       }
-    } catch (err) {
-      console.error('Failed to fetch customers:', err);
-    } finally {
-      setLoading(false);
+
+      try {
+        const res = await fetch(url, {
+          signal: controller.signal,
+        });
+        if (res.ok && !controller.signal.aborted) {
+          const data = await res.json();
+          const nextTotal = data.total || 0;
+          const maxPage = Math.max(1, Math.ceil(nextTotal / ITEMS_PER_PAGE));
+          if (currentPage > maxPage) {
+            setCurrentPage(maxPage);
+            return;
+          }
+          const rows = data.data || [];
+          setCustomers(rows);
+          setTotal(nextTotal);
+          setCached<CustomersListCache>(url, { data: rows, total: nextTotal }, 30_000);
+        }
+      } catch (err) {
+        if ((err as { name?: string })?.name !== 'AbortError') {
+          console.error('Failed to fetch customers:', err);
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
     }
+
+    loadCustomers();
+    return () => {
+      controller.abort();
+    };
+  }, [debouncedSearch, currentPage, refreshKey]);
+
+  function refreshCustomers() {
+    setRefreshKey((k) => k + 1);
   }
 
   function startAdd() {
@@ -104,8 +166,8 @@ export default function CustomersPage() {
 
   function addCustomItem() {
     if (!itemName.trim() || !itemPrice.trim()) return;
-    const price = parseInt(itemPrice);
-    if (isNaN(price) || price <= 0) return;
+    const price = parseRupiahInput(itemPrice);
+    if (price <= 0) return;
 
     setCustomItems([...customItems, { name: itemName.trim(), price }]);
     setItemName('');
@@ -146,32 +208,41 @@ export default function CustomersPage() {
         return;
       }
 
-      setSuccess(editingId ? 'Pelanggan berhasil diperbarui' : 'Pelanggan berhasil ditambahkan');
-      setTimeout(() => {
-        setShowForm(false);
-        setEditingId(null);
-        fetchCustomers();
-      }, 1000);
+      invalidateCache('/api/customers');
+      setShowForm(false);
+      setEditingId(null);
+      refreshCustomers();
     } catch {
       setError('Terjadi kesalahan koneksi');
     }
   }
 
   async function confirmDelete() {
+    const targetId = showDeleteConfirm.id;
+    const prevCustomers = customers;
+    const prevTotal = total;
+    setShowDeleteConfirm({ open: false, id: '', name: '' });
+    // Optimistic removal
+    setCustomers((list) => list.filter((c) => c.id !== targetId));
+    setTotal((t) => Math.max(0, t - 1));
     try {
-      await fetch(`/api/customers/${showDeleteConfirm.id}`, { method: 'DELETE' });
-      setShowDeleteConfirm({ open: false, id: '', name: '' });
-      fetchCustomers();
+      const res = await fetch(`/api/customers/${targetId}`, { method: 'DELETE' });
+      if (res.ok) {
+        invalidateCache('/api/customers');
+        refreshCustomers();
+      } else {
+        setCustomers(prevCustomers);
+        setTotal(prevTotal);
+      }
     } catch (err) {
       console.error('Failed to delete:', err);
+      setCustomers(prevCustomers);
+      setTotal(prevTotal);
     }
   }
 
-  const filtered = customers.filter(
-    (c) =>
-      c.name.toLowerCase().includes(debouncedSearch.toLowerCase()) ||
-      (c.phone && c.phone.includes(debouncedSearch))
-  );
+  const filtered = customers;
+  const totalPages = Math.ceil(total / ITEMS_PER_PAGE);
 
   return (
     <div className="space-y-6 select-none max-w-5xl mx-auto">
@@ -299,18 +370,12 @@ export default function CustomersPage() {
                 />
                 <div className="flex gap-2">
                   <input
-                    type="number"
-                    min="0"
+                    type="text"
                     inputMode="numeric"
-                    placeholder="Harga (Rp)"
+                    placeholder="Harga (mis. 6.000)"
                     value={itemPrice}
-                    onKeyDown={(e) => {
-                      if (['-', '+', 'e', 'E', '.'].includes(e.key)) {
-                        e.preventDefault();
-                      }
-                    }}
-                    onChange={(e) => setItemPrice(e.target.value.replace(/\D/g, ''))}
-                    className="flex-1 sm:w-28 sm:flex-initial px-3 py-2 rounded-xl border border-slate-200 text-xs font-medium outline-none focus:border-indigo-600 bg-white [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                    onChange={(e) => setItemPrice(formatRupiahInput(e.target.value))}
+                    className="flex-1 sm:w-36 sm:flex-initial px-3 py-2 rounded-xl border border-slate-200 text-xs font-medium outline-none focus:border-indigo-600 bg-white"
                   />
                   <button
                     type="button"
@@ -370,8 +435,12 @@ export default function CustomersPage() {
       </div>
 
       {/* Customer List */}
-      <div className="bg-white rounded-3xl shadow-sm border border-slate-200/80 overflow-hidden">
-        {loading ? (
+      <div
+        className={`bg-white rounded-3xl shadow-sm border border-slate-200/80 overflow-hidden transition-opacity duration-150 ${
+          refreshing && !loading ? 'opacity-70' : 'opacity-100'
+        }`}
+      >
+        {loading && customers.length === 0 ? (
           <div className="p-4 sm:p-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {[...Array(6)].map((_, i) => (
               <SkeletonCustomerCard key={i} />
@@ -430,17 +499,54 @@ export default function CustomersPage() {
                     <Pencil size={18} />
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => setShowDeleteConfirm({ open: true, id: c.id, name: c.name })}
-                    className="p-2.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-xl transition-colors"
-                    aria-label="Hapus pelanggan"
-                  >
-                    <Trash2 size={18} />
-                  </button>
+                  {isOwner && (
+                    <button
+                      type="button"
+                      onClick={() => setShowDeleteConfirm({ open: true, id: c.id, name: c.name })}
+                      className="p-2.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-xl transition-colors"
+                      aria-label="Hapus pelanggan"
+                    >
+                      <Trash2 size={18} />
+                    </button>
+                  )}
                 </div>
               </div>
             ))}
+          </div>
+        )}
+
+        {/* Pagination Footer */}
+        {!loading && total > 0 && (
+          <div className="p-4 sm:px-6 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500 text-center sm:text-left">
+            <p>
+              Menampilkan <span className="font-bold text-slate-800">{(currentPage - 1) * ITEMS_PER_PAGE + 1}</span> - <span className="font-bold text-slate-800">{Math.min(currentPage * ITEMS_PER_PAGE, total)}</span> dari <span className="font-bold text-slate-800">{total}</span> pelanggan
+            </p>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={currentPage <= 1}
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                className="p-2 rounded-xl border border-slate-200 hover:bg-slate-100 disabled:opacity-40 transition-colors"
+                aria-label="Halaman sebelumnya"
+              >
+                <ChevronLeft size={16} />
+              </button>
+
+              <span className="font-bold text-slate-800 px-2">
+                {currentPage} / {totalPages || 1}
+              </span>
+
+              <button
+                type="button"
+                disabled={currentPage >= totalPages}
+                onClick={() => setCurrentPage((p) => p + 1)}
+                className="p-2 rounded-xl border border-slate-200 hover:bg-slate-100 disabled:opacity-40 transition-colors"
+                aria-label="Halaman berikutnya"
+              >
+                <ChevronRight size={16} />
+              </button>
+            </div>
           </div>
         )}
       </div>

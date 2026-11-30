@@ -117,16 +117,20 @@ If successful:
 
 ---
 
-## Production Deployment (Neon)
+## Production Deployment (Vercel + Neon)
 
-When ready to deploy to Netlify:
+When ready to deploy to Vercel:
 
 1. Create account on [Neon.tech](https://neon.tech)
 2. Create a new PostgreSQL database
-3. Copy the connection string (looks like: `postgresql://user:password@host.neon.tech/merta_laundry?sslmode=require`)
-4. In Netlify dashboard, set environment variables:
-   - `DATABASE_URL` = Neon connection string
+3. Copy the **Pooled** connection string (looks like: `postgresql://user:password@host-pooler.neon.tech/merta_laundry?sslmode=require`)
+4. In Vercel project settings, set environment variables:
+   - `DATABASE_URL` = Neon pooled connection string
    - `SESSION_SECRET` = Generate with: `openssl rand -base64 32`
+5. Run database migration against production DB:
+   ```bash
+   DOTENV_CONFIG_PATH=.env.production npm run db:migrate
+   ```
 
 ---
 

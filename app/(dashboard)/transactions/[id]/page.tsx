@@ -27,6 +27,8 @@ import {
 import { SkeletonDetailPage } from '@/components/ui/Skeleton';
 import { ButtonSpinner } from '@/components/ui/Spinner';
 import { useUser } from '../../UserContext';
+import { formatRupiahInput, parseRupiahInput } from '@/lib/format';
+import { getCached, setCached, invalidateCache } from '@/lib/client-cache';
 
 interface PriceItem {
   id?: string;
@@ -71,21 +73,35 @@ export default function TransactionDetailPage() {
   const router = useRouter();
   const { user } = useUser();
   const isOwner = user?.role === 'OWNER';
-  const [txn, setTxn] = useState<Transaction | null>(null);
-  const [outlet, setOutlet] = useState<OutletSettings>({
-    laundry_name: 'Merta Laundry',
-    address: 'Jl. Utama Laundry No. 1',
-    phone: '',
-  });
-  const [loading, setLoading] = useState(true);
+  const txnCacheKey = `/api/transactions/${params.id}`;
+  const cachedTxnInit = getCached<Transaction>(txnCacheKey);
+  const cachedSettingsInit = getCached<{
+    laundry_name?: string;
+    address?: string;
+    phone?: string;
+    kiloan_prices?: PriceItem[];
+    satuan_prices?: PriceItem[];
+  }>('/api/settings');
+
+  const [txn, setTxn] = useState<Transaction | null>(() => cachedTxnInit?.data ?? null);
+  const [outlet, setOutlet] = useState<OutletSettings>(() => ({
+    laundry_name: cachedSettingsInit?.data?.laundry_name || 'Merta Laundry',
+    address: cachedSettingsInit?.data?.address || '',
+    phone: cachedSettingsInit?.data?.phone || '',
+  }));
+  const [loading, setLoading] = useState(() => !cachedTxnInit);
   const [updating, setUpdating] = useState(false);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [showFlagModal, setShowFlagModal] = useState(false);
   const [flagNoteInput, setFlagNoteInput] = useState('');
   const [flagSaving, setFlagSaving] = useState(false);
-  const [kiloanPackages, setKiloanPackages] = useState<PriceItem[]>([]);
-  const [satuanPresets, setSatuanPresets] = useState<PriceItem[]>([]);
+  const [kiloanPackages, setKiloanPackages] = useState<PriceItem[]>(
+    () => cachedSettingsInit?.data?.kiloan_prices || []
+  );
+  const [satuanPresets, setSatuanPresets] = useState<PriceItem[]>(
+    () => cachedSettingsInit?.data?.satuan_prices || []
+  );
 
   // Edit Nota Modal State
   const [showEditModal, setShowEditModal] = useState(false);
@@ -105,34 +121,32 @@ export default function TransactionDetailPage() {
   const [customItemPrice, setCustomItemPrice] = useState('');
   const printRef = useRef<HTMLDivElement>(null);
 
-  async function refetch() {
-    try {
-      const res = await fetch(`/api/transactions/${params.id}`);
-      if (res.ok) {
-        const data = await res.json();
-        setTxn(data.data);
-      }
-    } catch (error) {
-      console.error('Failed to fetch transaction:', error);
-    }
-  }
-
   useEffect(() => {
     let ignore = false;
+    const settingsCached = getCached<{
+      laundry_name?: string;
+      address?: string;
+      phone?: string;
+      kiloan_prices?: PriceItem[];
+      satuan_prices?: PriceItem[];
+    }>('/api/settings');
+
     async function load() {
       try {
         const [txnRes, settingsRes] = await Promise.all([
-          fetch(`/api/transactions/${params.id}`),
-          fetch('/api/settings'),
+          fetch(txnCacheKey),
+          settingsCached?.isFresh ? Promise.resolve(null) : fetch('/api/settings'),
         ]);
 
         if (txnRes.ok && !ignore) {
           const data = await txnRes.json();
           setTxn(data.data);
+          setCached(txnCacheKey, data.data, 30_000);
         }
-        if (settingsRes.ok && !ignore) {
+        if (settingsRes && settingsRes.ok && !ignore) {
           const sData = await settingsRes.json();
           if (sData.data) {
+            setCached('/api/settings', sData.data, 300_000);
             setOutlet({
               laundry_name: sData.data.laundry_name || 'Merta Laundry',
               address: sData.data.address || '',
@@ -154,9 +168,18 @@ export default function TransactionDetailPage() {
     return () => {
       ignore = true;
     };
-  }, [params.id]);
+  }, [txnCacheKey]);
 
   async function updatePaymentStatus(newStatus: 'LUNAS' | 'BELUM_BAYAR') {
+    if (!txn) return;
+    const prevTxn = txn;
+    // Optimistic UI update for instant 1-click feel
+    setTxn({
+      ...txn,
+      payment_status: newStatus,
+      paid_by_name: newStatus === 'LUNAS' ? (user?.name || txn.paid_by_name || null) : null,
+      paid_at: newStatus === 'LUNAS' ? new Date().toISOString() : null,
+    });
     setUpdating(true);
     setMessage(null);
     try {
@@ -166,18 +189,23 @@ export default function TransactionDetailPage() {
         body: JSON.stringify({ paymentStatus: newStatus }),
       });
 
-      if (res.ok) {
-        await refetch();
+      const data = await res.json();
+      if (res.ok && data.data) {
+        setTxn(data.data);
+        setCached(txnCacheKey, data.data, 30_000);
+        invalidateCache('/api/transactions?');
+        invalidateCache('/api/reports');
         setMessage({
           type: 'success',
           text: newStatus === 'LUNAS' ? 'Pembayaran berhasil ditandai LUNAS!' : 'Status diubah ke BELUM BAYAR.',
         });
         setTimeout(() => setMessage(null), 3000);
       } else {
-        const data = await res.json();
+        setTxn(prevTxn);
         setMessage({ type: 'error', text: data.error || 'Gagal mengubah status.' });
       }
     } catch {
+      setTxn(prevTxn);
       setMessage({ type: 'error', text: 'Terjadi kesalahan koneksi.' });
     } finally {
       setUpdating(false);
@@ -186,13 +214,22 @@ export default function TransactionDetailPage() {
 
   async function handleDelete() {
     setShowDeleteModal(false);
+    setMessage(null);
     try {
       const res = await fetch(`/api/transactions/${params.id}`, { method: 'DELETE' });
       if (res.ok) {
+        invalidateCache(txnCacheKey);
+        invalidateCache('/api/transactions?');
+        invalidateCache('/api/reports');
+        invalidateCache('/api/customers');
         router.push('/transactions');
+      } else {
+        const data = await res.json().catch(() => ({}));
+        setMessage({ type: 'error', text: data.error || 'Gagal menghapus transaksi.' });
       }
     } catch (error) {
       console.error('Failed to delete transaction:', error);
+      setMessage({ type: 'error', text: 'Terjadi kesalahan koneksi saat menghapus transaksi.' });
     }
   }
 
@@ -209,8 +246,10 @@ export default function TransactionDetailPage() {
         }),
       });
       const data = await res.json();
-      if (res.ok) {
-        await refetch();
+      if (res.ok && data.data) {
+        setTxn(data.data);
+        setCached(txnCacheKey, data.data, 30_000);
+        invalidateCache('/api/reports');
         setShowFlagModal(false);
         setFlagNoteInput('');
         setMessage({
@@ -263,7 +302,7 @@ export default function TransactionDetailPage() {
 
   function addEditCustomItem() {
     if (!customItemName.trim()) return;
-    const price = Math.max(0, parseInt(customItemPrice, 10) || 0);
+    const price = parseRupiahInput(customItemPrice);
     addEditPresetSatuan(customItemName.trim(), price);
     setCustomItemName('');
     setCustomItemPrice('');
@@ -352,7 +391,13 @@ export default function TransactionDetailPage() {
         return;
       }
 
-      await refetch();
+      if (data.data) {
+        setTxn(data.data);
+        setCached(txnCacheKey, data.data, 30_000);
+      }
+      invalidateCache('/api/transactions?');
+      invalidateCache('/api/reports');
+      invalidateCache('/api/customers');
       setShowEditModal(false);
       setMessage({ type: 'success', text: 'Nota berhasil diperbarui!' });
       setTimeout(() => setMessage(null), 3000);
@@ -408,12 +453,14 @@ export default function TransactionDetailPage() {
       router.push('/transactions');
     }
 
+    const safeInvoiceTitle = (txn?.invoice_number || '').replace(/[<>&"']/g, '');
+
     iframeDoc.open();
     iframeDoc.write(`
       <!DOCTYPE html>
       <html>
         <head>
-          <title>Nota Rangkap 3 - ${txn?.invoice_number}</title>
+          <title>Nota Rangkap 3 - ${safeInvoiceTitle}</title>
           <style>
             * { margin: 0; padding: 0; box-sizing: border-box; }
             body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; background: #fff; }
@@ -807,29 +854,31 @@ export default function TransactionDetailPage() {
         </div>
 
         {/* Owner Actions: Flag & Delete */}
-        <div className="pt-2 flex flex-wrap items-center justify-end gap-2">
-          {isOwner && !txn.is_flagged && (
+        {isOwner && (
+          <div className="pt-2 flex flex-wrap items-center justify-end gap-2">
+            {!txn.is_flagged && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFlagNoteInput('');
+                  setShowFlagModal(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-amber-700 hover:bg-amber-50 font-bold text-xs transition-colors"
+              >
+                <Flag size={16} />
+                <span>Tandai Bermasalah</span>
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => {
-                setFlagNoteInput('');
-                setShowFlagModal(true);
-              }}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-amber-700 hover:bg-amber-50 font-bold text-xs transition-colors"
+              onClick={() => setShowDeleteModal(true)}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-rose-600 hover:bg-rose-50 font-bold text-xs transition-colors"
             >
-              <Flag size={16} />
-              <span>Tandai Bermasalah</span>
+              <Trash2 size={16} />
+              <span>Hapus Transaksi</span>
             </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setShowDeleteModal(true)}
-            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-rose-600 hover:bg-rose-50 font-bold text-xs transition-colors"
-          >
-            <Trash2 size={16} />
-            <span>Hapus Transaksi</span>
-          </button>
-        </div>
+          </div>
+        )}
       </div>
 
       {/* Hidden 3-Ply Print Nota Template */}
@@ -1164,10 +1213,11 @@ export default function TransactionDetailPage() {
                     <div>
                       <label className="block text-[11px] font-bold text-slate-500 mb-1">Tarif / kg (Rp)</label>
                       <input
-                        type="number"
-                        min="0"
-                        value={editPricePerKg || ''}
-                        onChange={(e) => setEditPricePerKg(parseInt(e.target.value, 10) || 0)}
+                        type="text"
+                        inputMode="numeric"
+                        value={editPricePerKg ? formatRupiahInput(editPricePerKg) : ''}
+                        onChange={(e) => setEditPricePerKg(parseRupiahInput(e.target.value))}
+                        placeholder="6.000"
                         className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-sm font-bold text-slate-900 outline-none focus:border-indigo-600"
                       />
                     </div>
@@ -1218,12 +1268,12 @@ export default function TransactionDetailPage() {
                       className="flex-1 px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-900 outline-none focus:border-indigo-600"
                     />
                     <input
-                      type="number"
-                      min="0"
+                      type="text"
+                      inputMode="numeric"
                       value={customItemPrice}
-                      onChange={(e) => setCustomItemPrice(e.target.value)}
-                      placeholder="Harga (Rp)"
-                      className="w-full sm:w-32 px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-900 outline-none focus:border-indigo-600"
+                      onChange={(e) => setCustomItemPrice(formatRupiahInput(e.target.value))}
+                      placeholder="Harga (mis. 15.000)"
+                      className="w-full sm:w-36 px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-900 outline-none focus:border-indigo-600"
                     />
                     <button
                       type="button"
@@ -1245,13 +1295,14 @@ export default function TransactionDetailPage() {
                             <div className="flex items-center gap-1.5 mt-1">
                               <span className="text-[11px] text-slate-500">Rp</span>
                               <input
-                                type="number"
-                                min="0"
-                                value={item.unitPrice}
+                                type="text"
+                                inputMode="numeric"
+                                value={item.unitPrice ? formatRupiahInput(item.unitPrice) : ''}
                                 onChange={(e) =>
-                                  updateEditSatuanPrice(idx, parseInt(e.target.value, 10) || 0)
+                                  updateEditSatuanPrice(idx, parseRupiahInput(e.target.value))
                                 }
-                                className="w-24 px-2 py-1 rounded-lg border border-slate-200 text-xs font-bold text-slate-800"
+                                placeholder="0"
+                                className="w-28 px-2 py-1 rounded-lg border border-slate-200 text-xs font-bold text-slate-800"
                               />
                             </div>
                           </div>

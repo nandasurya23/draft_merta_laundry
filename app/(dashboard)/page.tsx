@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { Plus, Receipt, CheckCircle2, Clock, ArrowRight, Wallet } from 'lucide-react';
 import { useUser } from './UserContext';
 import { SkeletonDashboardStats, SkeletonRecentTransactions } from '@/components/ui/Skeleton';
+import { getCached, setCached } from '@/lib/client-cache';
 
 interface Stats {
   totalTransactions: number;
@@ -23,43 +24,72 @@ interface Transaction {
 }
 
 export default function DashboardPage() {
-  const [period, setPeriod] = useState<'today' | 'all'>('today');
-  const [stats, setStats] = useState<Stats | null>(null);
-  const [transactions, setTransactions] = useState<Transaction[]>([]);
-  const [loading, setLoading] = useState(true);
   const { user } = useUser();
+  const [period, setPeriod] = useState<'today' | 'all'>('today');
+  const activePeriod = user && user.role !== 'OWNER' ? 'today' : period;
+  const statsCacheKey = `/api/reports?period=${activePeriod}&summaryOnly=true`;
+  const txnsCacheKey = '/api/transactions?limit=5';
+
+  const [stats, setStats] = useState<Stats | null>(() => getCached<Stats>(statsCacheKey)?.data ?? null);
+  const [transactions, setTransactions] = useState<Transaction[]>(
+    () => getCached<Transaction[]>(txnsCacheKey)?.data ?? []
+  );
+  const [loading, setLoading] = useState(() => !getCached<Stats>(statsCacheKey));
+  const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
-    let ignore = false;
+    const controller = new AbortController();
+    const cachedStats = getCached<Stats>(statsCacheKey);
+    const cachedTxns = getCached<Transaction[]>(txnsCacheKey);
+
     async function fetchData() {
-      setLoading(true);
+      if (cachedStats) {
+        setStats(cachedStats.data);
+        setLoading(false);
+        setRefreshing(true);
+      } else {
+        setLoading((prev) => prev || stats === null);
+        setRefreshing(true);
+      }
+
+      if (cachedTxns) {
+        setTransactions(cachedTxns.data);
+      }
+
       try {
-        const activePeriod = (user && user.role !== 'OWNER') ? 'today' : period;
         const [statsRes, txnRes] = await Promise.all([
-          fetch(`/api/reports?period=${activePeriod}`),
-          fetch('/api/transactions?limit=5'),
+          fetch(statsCacheKey, { signal: controller.signal }),
+          fetch(txnsCacheKey, { signal: controller.signal }),
         ]);
 
-        if (statsRes.ok && !ignore) {
+        if (statsRes.ok && !controller.signal.aborted) {
           const data = await statsRes.json();
           setStats(data.data);
+          setCached(statsCacheKey, data.data, 20_000);
         }
-        if (txnRes.ok && !ignore) {
+        if (txnRes.ok && !controller.signal.aborted) {
           const data = await txnRes.json();
-          setTransactions(data.data);
+          setTransactions(data.data || []);
+          setCached(txnsCacheKey, data.data || [], 20_000);
         }
       } catch (error) {
-        console.error('Failed to fetch dashboard data:', error);
+        if ((error as { name?: string })?.name !== 'AbortError') {
+          console.error('Failed to fetch dashboard data:', error);
+        }
       } finally {
-        if (!ignore) setLoading(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     }
 
     fetchData();
     return () => {
-      ignore = true;
+      controller.abort();
     };
-  }, [period, user]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [statsCacheKey]);
 
   return (
     <div className="space-y-6">
@@ -130,10 +160,14 @@ export default function DashboardPage() {
       </div>
 
       {/* Stats Cards Grid */}
-      {loading ? (
+      {loading && !stats ? (
         <SkeletonDashboardStats />
       ) : stats ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div
+          className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 transition-opacity duration-150 ${
+            refreshing ? 'opacity-75' : 'opacity-100'
+          }`}
+        >
           {/* Card 1: Sudah Lunas (Uang Masuk) */}
           <div className="bg-white rounded-2xl p-6 border-2 border-emerald-100 shadow-sm">
             <div className="flex items-center justify-between mb-3">

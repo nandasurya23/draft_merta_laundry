@@ -2,9 +2,9 @@
 
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { Plus, Search, ChevronRight, ChevronLeft, Clock, CheckCircle2, Receipt, X } from 'lucide-react';
 import { SkeletonTableRow } from '@/components/ui/Skeleton';
+import { getCached, setCached } from '@/lib/client-cache';
 
 interface Transaction {
   id: string;
@@ -16,46 +16,89 @@ interface Transaction {
   payment_status: string;
 }
 
+interface TransactionsListCache {
+  data: Transaction[];
+  total: number;
+}
+
 const ITEMS_PER_PAGE = 10;
 
 export default function TransactionsPage() {
-  const router = useRouter();
-  const [transactions, setTransactions] = useState<Transaction[]>([]);
-  const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [paymentFilter, setPaymentFilter] = useState<'ALL' | 'BELUM_BAYAR' | 'LUNAS'>('ALL');
   const [currentPage, setCurrentPage] = useState(1);
-  const [total, setTotal] = useState(0);
+
+  const initialCache = getCached<TransactionsListCache>(
+    `/api/transactions?limit=${ITEMS_PER_PAGE}&offset=0`
+  );
+  const [transactions, setTransactions] = useState<Transaction[]>(() => initialCache?.data.data ?? []);
+  const [total, setTotal] = useState(() => initialCache?.data.total ?? 0);
+  const [loading, setLoading] = useState(() => !initialCache);
+  const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
-    let ignore = false;
-    const timer = setTimeout(async () => {
-      setLoading(true);
-      try {
-        const params = new URLSearchParams();
-        if (search.trim()) params.append('search', search.trim());
-        if (paymentFilter !== 'ALL') params.append('paymentStatus', paymentFilter);
-        params.append('limit', String(ITEMS_PER_PAGE));
-        params.append('offset', String((currentPage - 1) * ITEMS_PER_PAGE));
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search);
+      setCurrentPage(1);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [search]);
 
-        const res = await fetch(`/api/transactions?${params}`);
-        if (res.ok && !ignore) {
+  useEffect(() => {
+    const controller = new AbortController();
+    const params = new URLSearchParams();
+    if (debouncedSearch.trim()) params.append('search', debouncedSearch.trim());
+    if (paymentFilter !== 'ALL') params.append('paymentStatus', paymentFilter);
+    params.append('limit', String(ITEMS_PER_PAGE));
+    params.append('offset', String((currentPage - 1) * ITEMS_PER_PAGE));
+    const url = `/api/transactions?${params.toString()}`;
+
+    async function fetchTransactions() {
+      const cached = getCached<TransactionsListCache>(url);
+      if (cached) {
+        setTransactions(cached.data.data);
+        setTotal(cached.data.total);
+        setLoading(false);
+        setRefreshing(true);
+      } else {
+        setRefreshing(true);
+      }
+
+      try {
+        const res = await fetch(url, {
+          signal: controller.signal,
+        });
+        if (res.ok && !controller.signal.aborted) {
           const data = await res.json();
-          setTransactions(data.data || []);
-          setTotal(data.total || 0);
+          const nextTotal = data.total || 0;
+          const maxPage = Math.max(1, Math.ceil(nextTotal / ITEMS_PER_PAGE));
+          if (currentPage > maxPage) {
+            setCurrentPage(maxPage);
+            return;
+          }
+          const rows = data.data || [];
+          setTransactions(rows);
+          setTotal(nextTotal);
+          setCached<TransactionsListCache>(url, { data: rows, total: nextTotal }, 20_000);
         }
       } catch (error) {
-        console.error('Failed to fetch transactions:', error);
+        if ((error as { name?: string })?.name !== 'AbortError') {
+          console.error('Failed to fetch transactions:', error);
+        }
       } finally {
-        if (!ignore) setLoading(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
-    }, 250);
+    }
 
+    fetchTransactions();
     return () => {
-      ignore = true;
-      clearTimeout(timer);
+      controller.abort();
     };
-  }, [currentPage, search, paymentFilter]);
+  }, [currentPage, debouncedSearch, paymentFilter]);
 
   const totalPages = Math.ceil(total / ITEMS_PER_PAGE);
 
@@ -135,10 +178,7 @@ export default function TransactionsPage() {
             type="text"
             placeholder="Cari berdasarkan No Nota atau Nama Pelanggan..."
             value={search}
-            onChange={(e) => {
-              setSearch(e.target.value);
-              setCurrentPage(1);
-            }}
+            onChange={(e) => setSearch(e.target.value)}
             className="w-full pl-11 pr-10 py-3 rounded-xl border border-slate-200 text-sm font-medium text-slate-900 outline-none focus:border-indigo-600 focus:ring-2 focus:ring-indigo-100"
           />
           {search && (
@@ -146,6 +186,7 @@ export default function TransactionsPage() {
               type="button"
               onClick={() => {
                 setSearch('');
+                setDebouncedSearch('');
                 setCurrentPage(1);
               }}
               className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 rounded-md"
@@ -158,8 +199,12 @@ export default function TransactionsPage() {
       </div>
 
       {/* Transactions List */}
-      <div className="bg-white rounded-3xl shadow-sm border border-slate-200/80 overflow-hidden">
-        {loading ? (
+      <div
+        className={`bg-white rounded-3xl shadow-sm border border-slate-200/80 overflow-hidden transition-opacity duration-150 ${
+          refreshing && !loading ? 'opacity-70' : 'opacity-100'
+        }`}
+      >
+        {loading && transactions.length === 0 ? (
           <div className="divide-y divide-slate-100">
             {[...Array(ITEMS_PER_PAGE)].map((_, i) => (
               <SkeletonTableRow key={i} />
@@ -179,6 +224,7 @@ export default function TransactionsPage() {
                 type="button"
                 onClick={() => {
                   setSearch('');
+                  setDebouncedSearch('');
                   setPaymentFilter('ALL');
                   setCurrentPage(1);
                 }}
@@ -193,10 +239,10 @@ export default function TransactionsPage() {
             {transactions.map((t) => {
               const isLunas = t.payment_status === 'LUNAS';
               return (
-                <div
+                <Link
                   key={t.id}
-                  onClick={() => router.push(`/transactions/${t.id}`)}
-                  className="p-4 sm:p-5 hover:bg-slate-50/80 transition-colors cursor-pointer flex items-center justify-between gap-4 group"
+                  href={`/transactions/${t.id}`}
+                  className="p-4 sm:p-5 hover:bg-slate-50/80 transition-colors flex items-center justify-between gap-4 group"
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
@@ -245,7 +291,7 @@ export default function TransactionsPage() {
                       <ChevronRight size={18} />
                     </div>
                   </div>
-                </div>
+                </Link>
               );
             })}
           </div>

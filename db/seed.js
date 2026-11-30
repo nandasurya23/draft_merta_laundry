@@ -7,14 +7,27 @@ const envPath =
   (fs.existsSync('.env.local') ? '.env.local' : '.env.production');
 require('dotenv').config({ path: envPath });
 
+const isProduction = process.env.NODE_ENV === 'production';
+const hasForceFlag = process.argv.includes('--force');
+
+if (isProduction && !hasForceFlag) {
+  console.error(
+    '❌ ABORTED: db/seed.js bersifat destruktif (menghapus semua user & mereset settings) dan diblokir di NODE_ENV=production.'
+  );
+  console.error('   Jika benar-benar yakin ingin menjalankan di production, tambahkan flag: --force');
+  process.exit(1);
+}
+
 const isNeon =
   process.env.DATABASE_URL?.includes('neon.tech') ||
   process.env.DATABASE_URL?.includes('sslmode=require') ||
-  process.env.NODE_ENV === 'production';
+  isProduction;
+
+const rejectUnauthorized = process.env.DB_SSL_REJECT_UNAUTHORIZED !== 'false';
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
-  ssl: isNeon ? { rejectUnauthorized: false } : undefined,
+  ssl: isNeon ? { rejectUnauthorized } : undefined,
 });
 
 async function hashPin(pin) {
